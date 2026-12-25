@@ -41,7 +41,7 @@ impl Health {
 pub struct FireCooldown(f32);
 
 #[derive(Component)]
-struct Shot {
+pub struct Shot {
     velocity: Vec3,
     life: f32,
 }
@@ -52,7 +52,7 @@ pub struct Flash(pub f32);
 
 #[derive(Message)]
 pub struct Hit {
-    enemy: Entity,
+    pub enemy: Entity,
     damage: f32,
     /// Only direct hits can set off sparks, so sparks can't loop forever.
     pub direct: bool,
@@ -68,9 +68,9 @@ pub struct EnemyKilled {
 }
 
 #[derive(Component)]
-struct Arc {
+pub struct Arc {
     from: Vec3,
-    to: Vec3,
+    pub to: Vec3,
     life: f32,
     points: Vec<Vec3>,
 }

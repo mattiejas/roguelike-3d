@@ -291,7 +291,7 @@ mod tests {
     fn keys_walk_through_every_page_and_around() {
         for (to, count) in [
             (&[][..], 3),
-            (&[Go::Settings], 7),
+            (&[Go::Settings], 9),
             (&[Go::Play, Go::Pause], 4),
         ] {
             let mut menus = Menus::at(to);
@@ -421,7 +421,7 @@ mod tests {
         menus.click(row, PointerButton::Primary);
         assert_eq!(menus.shown(Setting::SpeedLines), "Off");
         assert_eq!(menus.selected(), 3);
-        let back = menus.choice(Screen::Settings, 6);
+        let back = menus.choice(Screen::Settings, 8);
         assert_eq!(menus.click(back, PointerButton::Primary), Screen::Title);
     }
 

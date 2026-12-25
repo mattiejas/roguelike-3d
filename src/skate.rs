@@ -62,6 +62,9 @@ pub enum Surface {
 #[derive(Component, Default)]
 pub struct Skating {
     pub surface: Surface,
+    /// How many times so far, for whoever wants to notice.
+    pub jumps: u32,
+    pub leaps: u32,
     jump_held: bool,
     /// Seconds left in which an early jump still counts.
     jump_early: f32,
@@ -202,6 +205,7 @@ impl Skating {
         velocity.y = velocity.y.max(0.0);
         *velocity += (normal + Vec3::Y).normalize() * JUMP;
         self.surface = Surface::Air;
+        self.jumps += 1;
         self.jump_early = 0.0;
         self.jump_late = 0.0;
     }
@@ -294,6 +298,7 @@ impl Skating {
         *velocity += ahead + self.last_wall * LEAP_OUT;
         velocity.y = velocity.y.max(0.0) + LEAP_UP;
         self.surface = Surface::Air;
+        self.leaps += 1;
         self.wall_rest = WALL_REST;
         self.leap_late = 0.0;
     }

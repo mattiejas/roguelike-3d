@@ -123,7 +123,10 @@ fn change_settings(world: &mut World) {
         (KeyCode::KeyA, 1),
         (KeyCode::KeyS, 1),
         (KeyCode::KeyD, 6),
+        (KeyCode::KeyS, 2),
+        (KeyCode::KeyA, 9),
         (KeyCode::KeyS, 1),
+        (KeyCode::KeyA, 1),
     ] {
         (0..times).for_each(|_| press(world, key));
     }

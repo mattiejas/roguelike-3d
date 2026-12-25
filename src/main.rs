@@ -14,6 +14,7 @@ mod rng;
 mod settings;
 mod skate;
 mod skater;
+mod sound;
 mod theme;
 mod toon;
 mod ui_tour;
@@ -73,6 +74,7 @@ fn main() {
         enemy::plugin,
         combat::plugin,
         items::plugin,
+        sound::plugin,
     ))
     .add_plugins((demo::plugin, ui_tour::plugin));
     // After a hitch, slow down rather than letting things jump through walls.

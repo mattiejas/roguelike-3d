@@ -21,7 +21,7 @@ use crate::{
 const OFF_TEXT: Color = Color::srgb_u8(0x7D, 0x71, 0x91);
 
 /// From one row to the next.
-const STEP: f32 = 62.0;
+const STEP: f32 = 55.0;
 /// How far the knob of a slider can travel, and its size.
 const TRAVEL: f32 = 286.0;
 const KNOB: f32 = 38.0;
@@ -67,23 +67,23 @@ pub fn open(mut commands: Commands, theme: Res<Theme>, settings: Res<Settings>) 
     page(&mut commands, Screen::Settings, |page| {
         page.spawn(group(Motion::Skate(Vec2::Y * 200.0).after(0.14, 0.2)))
             .with_child((
-                theme.image("title/hero.png", (771.0, 8.0), (300.0, 366.0)),
+                theme.image("title/hero.png", (771.0, -8.0), (300.0, 366.0)),
                 UiTransform::from_rotation(Rot2::degrees(5.0)),
             ));
         let from_right = Motion::Slide(Vec2::X * 1100.0).after(0.0, 0.18);
         page.spawn(group(from_right)).with_children(|sheet| {
             let corners = [
-                (232.0, 176.0),
-                (1066.0, 160.0),
-                (1048.0, 664.0),
-                (216.0, 672.0),
+                (232.0, 140.0),
+                (1066.0, 124.0),
+                (1048.0, 686.0),
+                (216.0, 694.0),
             ];
             sheet.spawn(Panel::quad(corners, PAPER, Border::SHEET));
             let title = ("SETTINGS", 66.0);
             plate(
                 sheet,
                 theme,
-                (196.0, 110.0),
+                (196.0, 74.0),
                 (360.0, 86.0),
                 YELLOW,
                 -2.0,
@@ -92,19 +92,19 @@ pub fn open(mut commands: Commands, theme: Res<Theme>, settings: Res<Settings>) 
             for (index, setting) in Setting::ALL.into_iter().enumerate() {
                 row(sheet, theme, &settings, index, setting);
             }
-            let back = slanted((262.0, 600.0), (150.0, 46.0), 28.0);
+            let back = slanted((262.0, 625.0), (150.0, 46.0), 28.0);
             let go = (Screen::Settings, Setting::ALL.len(), Go::Back);
             button(sheet, theme, go, "Back", &back);
 
             let hint = black(17.0);
-            arrow_key(sheet, theme, (622.0, 609.0), 0.0);
-            arrow_key(sheet, theme, (652.0, 609.0), 180.0);
-            sheet.spawn(theme.words(hint, (688.0, 628.0), "Choose"));
-            arrow_key(sheet, theme, (766.0, 609.0), -90.0);
-            arrow_key(sheet, theme, (796.0, 609.0), 90.0);
-            sheet.spawn(theme.words(hint, (832.0, 628.0), "Change"));
-            keycap(sheet, theme, (914.0, 609.0), (44.0, 26.0), "Esc", 15.0);
-            sheet.spawn(theme.words(hint, (968.0, 628.0), "Back"));
+            arrow_key(sheet, theme, (622.0, 634.0), 0.0);
+            arrow_key(sheet, theme, (652.0, 634.0), 180.0);
+            sheet.spawn(theme.words(hint, (688.0, 653.0), "Choose"));
+            arrow_key(sheet, theme, (766.0, 634.0), -90.0);
+            arrow_key(sheet, theme, (796.0, 634.0), 90.0);
+            sheet.spawn(theme.words(hint, (832.0, 653.0), "Change"));
+            keycap(sheet, theme, (914.0, 634.0), (44.0, 26.0), "Esc", 15.0);
+            sheet.spawn(theme.words(hint, (968.0, 653.0), "Back"));
         });
     });
 }
@@ -122,7 +122,7 @@ fn row(
         index,
         does: Does::Change(setting),
     };
-    let top = 215.0 + STEP * index as f32;
+    let top = 176.0 + STEP * index as f32;
     sheet
         .spawn((choice, area((250.0, top), (782.0, 55.0))))
         .observe(select_hovered)
