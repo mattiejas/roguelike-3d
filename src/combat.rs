@@ -58,7 +58,7 @@ impl Downed {
 }
 
 #[derive(Component)]
-struct Shot {
+pub struct Shot {
     by: Entity,
     velocity: Vec3,
     life: f32,
@@ -72,7 +72,7 @@ pub struct Flash(pub f32);
 pub struct Hit {
     /// The player who caused it, whose Items decide what else happens.
     pub by: Entity,
-    enemy: Entity,
+    pub enemy: Entity,
     damage: f32,
     /// Only direct hits can set off sparks, so sparks can't loop forever.
     pub direct: bool,
@@ -91,9 +91,9 @@ pub struct EnemyKilled {
 }
 
 #[derive(Component)]
-struct Arc {
+pub struct Arc {
     from: Vec3,
-    to: Vec3,
+    pub to: Vec3,
     life: f32,
     points: Vec<Vec3>,
 }

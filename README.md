@@ -32,6 +32,8 @@ Right now it is a skating playground:
 | Speed lines | The lines and paper frame when going fast, off or on |
 | HUD size | 80% to 130% |
 | Fullscreen | Off or on |
+| Volume | 0% to 100% |
+| Sound | Off or on. Off keeps the volume for later |
 
 Settings are kept in `Roguelike 3D/settings.txt`, in `~/Library/Application Support` on macOS
 and `%APPDATA%` on Windows.
@@ -53,6 +55,8 @@ and `%APPDATA%` on Windows.
 | `src/hud.rs`, `src/hud/` | What you see while playing: health, speed, Items, Run time, warnings |
 | `src/hud/rush.wesl` | The paper frame and speed lines when going fast |
 | `src/menu.rs`, `src/menu/` | Title, pause, settings and death. How pages come and go, and how you choose |
+| `src/sound.rs`, `src/sound/` | What is heard, from where, and how many at once |
+| `art/sounds/make.py` | Makes every sound. Sources and licences are [listed](assets/sounds/README.md) |
 | `src/theme.rs` | Colours, fonts, images and placement for the HUD and menus |
 | `src/panel.wesl`, `src/panel.rs` | Inked comic panels, bursts and meters |
 | `src/parts.rs` | Item cards and keycaps, which the HUD and menus share |
@@ -73,7 +77,8 @@ and `%APPDATA%` on Windows.
 | `--ui <folder>` | Goes through every screen and HUD situation |
 
 Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by
-themselves within half a minute.
+themselves within half a minute. They play sound at the default volume, and log how loud it got:
+above 1, it was limited to fit.
 
 GitHub builds and tests `main` on macOS and Windows after each merge. Pull requests don't start a
 build; run one for a branch with `gh workflow run build.yml --ref <branch>`. Each build's

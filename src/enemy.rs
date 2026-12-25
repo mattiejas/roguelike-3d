@@ -44,6 +44,11 @@ impl Enemy {
             _ => None,
         }
     }
+
+    /// Whether it is about to strike, at anyone. Everyone near can hear that.
+    pub fn is_winding_up(&self) -> bool {
+        matches!(self.state, Attack::WindingUp(_))
+    }
 }
 
 #[cfg(test)]
