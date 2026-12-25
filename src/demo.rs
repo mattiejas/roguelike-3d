@@ -2,6 +2,7 @@
 //!
 //! `cargo run -- --demo shots` plays for a while, saves screenshots into `shots`, then dies
 //! on purpose, restarts and exits. Add `--swarm 250` to start with that many enemies.
+//! `--idle 1` adds that many Skaters who do nothing, here and in a normal Run.
 //!
 //! `cargo run -- --tour shots` skates a few set lines instead, with a screenshot of each.
 //!
@@ -20,11 +21,11 @@ use bevy::{
 
 use crate::{
     GameState, Step,
-    combat::{Blast, Health},
-    enemy::{self, Enemy, Run, Waves},
+    combat::{Blast, Health, KillCount},
+    enemy::{self, Enemy, Waves},
     flow::{Flow, Go},
     items::{Inventory, Item, Pickup},
-    player::{Intent, Look, Player, Velocity},
+    player::{Intent, LocalPlayer, Look, Player, Velocity},
     skate::Skating,
 };
 
@@ -34,19 +35,21 @@ pub struct Options {
     tour: Option<PathBuf>,
     pub ui: Option<PathBuf>,
     pub swarm: usize,
+    /// How many players to add who do nothing, to try a Run with company.
+    pub idle: usize,
 }
 
 impl Options {
     pub fn from_args(mut args: impl Iterator<Item = String>) -> Self {
         let mut options = Self::default();
         while let Some(arg) = args.next() {
+            let mut number = || args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
             match arg.as_str() {
                 "--demo" => options.demo = args.next().map(PathBuf::from),
                 "--tour" => options.tour = args.next().map(PathBuf::from),
                 "--ui" => options.ui = args.next().map(PathBuf::from),
-                "--swarm" => {
-                    options.swarm = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-                }
+                "--swarm" => options.swarm = number(),
+                "--idle" => options.idle = number(),
                 other => eprintln!("Ignoring unknown option {other}"),
             }
         }
@@ -154,9 +157,16 @@ fn tour(
     mut commands: Commands,
     time: Res<Time>,
     options: Res<Options>,
-    player: Single<(&mut Transform, &mut Velocity, &mut Skating), With<Player>>,
-    mut look: ResMut<Look>,
-    mut intent: ResMut<Intent>,
+    player: Single<
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Skating,
+            &mut Look,
+            &mut Intent,
+        ),
+        With<LocalPlayer>,
+    >,
     mut exit: MessageWriter<AppExit>,
     mut previous: Local<f32>,
 ) {
@@ -169,7 +179,7 @@ fn tour(
         return;
     };
     let start = index as f32 * LINE_TIME;
-    let (mut transform, mut velocity, mut skating) = player.into_inner();
+    let (mut transform, mut velocity, mut skating, mut look, mut intent) = player.into_inner();
     if reached(start) {
         transform.translation = line.position;
         velocity.0 = line.velocity;
@@ -199,13 +209,12 @@ fn tour(
 /// Collect nearby items, otherwise circle and shoot the nearest enemy.
 fn play(
     time: Res<Time>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(&Transform, &mut Look, &mut Intent), With<LocalPlayer>>,
     camera: Single<&Transform, With<Camera3d>>,
     enemies: Query<&Transform, With<Enemy>>,
     pickups: Query<&Transform, With<Pickup>>,
-    mut look: ResMut<Look>,
-    mut intent: ResMut<Intent>,
 ) {
+    let (player, mut look, mut intent) = player.into_inner();
     let here = player.translation;
     let nearest = |things: &mut dyn Iterator<Item = Vec3>| {
         things.min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
@@ -253,10 +262,9 @@ fn direct(
     mut commands: Commands,
     time: Res<Time<Real>>,
     options: Res<Options>,
-    run: Res<Run>,
     enemies: Query<(), With<Enemy>>,
     blasts: Query<(), With<Blast>>,
-    mut player: Query<(&mut Health, &mut Inventory), With<Player>>,
+    mut players: Query<(&mut Health, &mut Inventory, &KillCount), With<Player>>,
     mut flow: Flow,
     mut previous: Local<f32>,
     mut frames: Local<(u32, f32)>,
@@ -274,8 +282,8 @@ fn direct(
             frames.0 as f32 / 4.0,
             frames.1 * 1000.0,
             enemies.iter().len(),
-            run.kills,
-            player.iter().len(),
+            players.iter().map(|(.., kills)| kills.0).sum::<u32>(),
+            players.iter().len(),
             *lowest_health,
         );
         *frames = (0, 0.0);
@@ -298,7 +306,7 @@ fn direct(
         *saw_blast = true;
         capture("3-effects");
     }
-    if let Ok((mut health, mut inventory)) = player.single_mut() {
+    for (mut health, mut inventory, _) in &mut players {
         *lowest_health = Some(lowest_health.unwrap_or(health.current).min(health.current));
         if now < DIE_AT {
             health.current = health.current.max(30.0);

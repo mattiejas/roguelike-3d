@@ -138,8 +138,7 @@ mod tests {
         demo::Options,
         enemy::Run,
         flow::{self, Flow, Go, HeldFromMenu},
-        items::Inventory,
-        player::Player,
+        player::LocalPlayer,
         rng::Rng,
         settings::{Setting, Settings},
         theme,
@@ -173,7 +172,7 @@ mod tests {
                 .world_mut()
                 .spawn((Window::default(), PrimaryWindow, CursorOptions::default()))
                 .id();
-            app.world_mut().spawn((Player, Inventory::default()));
+            app.world_mut().spawn(LocalPlayer);
             app.add_plugins((flow::plugin, theme::plugin, plugin));
             let mut menus = Self { app, window };
             menus.wait(1);

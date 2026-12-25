@@ -8,7 +8,7 @@ use super::Since;
 use crate::{
     combat::Health,
     panel::{Border, Panel},
-    player::Player,
+    player::LocalPlayer,
     theme::{INK, PAPER, RED, RED_DARK, RED_LIGHT, Theme, black},
 };
 
@@ -63,7 +63,7 @@ pub fn build(corner: &mut ChildSpawnerCommands, theme: &Theme) {
 
 pub fn update(
     time: Res<Time>,
-    health: Single<&Health, With<Player>>,
+    health: Single<&Health, With<LocalPlayer>>,
     meter: Single<(&mut Meter, &mut Panel)>,
     number: Single<(&mut Text, &mut TextColor, &mut UiTransform), With<Number>>,
     heart: Single<(&mut Heart, &mut Since, &mut UiTransform), Without<Number>>,

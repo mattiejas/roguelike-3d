@@ -1,11 +1,12 @@
-//! Slimes: they hop towards the player, wind up, and lunge. Spawns and health ramp with time.
+//! Slimes: they hop towards the nearest player, wind up, and lunge. Spawns and health ramp with
+//! time.
 
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
 use crate::{
     GameState, Step,
-    combat::{Flash, Health, PlayerHit},
+    combat::{Downed, Flash, Health, PlayerHit},
     demo::Options,
     flow::part_of_run,
     ground::Ground,
@@ -31,13 +32,15 @@ pub struct Enemy {
     pub body: Entity,
     hop_in: f32,
     state: Attack,
+    /// The player it is after.
+    target: Option<Entity>,
 }
 
 impl Enemy {
-    /// Seconds until it strikes, if it is winding up.
-    pub fn strikes_in(&self) -> Option<f32> {
+    /// Seconds until it strikes at this player, if it is winding up for them.
+    pub fn strikes_in(&self, player: Entity) -> Option<f32> {
         match self.state {
-            Attack::WindingUp(left) => Some(left),
+            Attack::WindingUp(left) if self.target == Some(player) => Some(left),
             _ => None,
         }
     }
@@ -51,6 +54,7 @@ impl Enemy {
             body: Entity::PLACEHOLDER,
             hop_in: 0.0,
             state: Attack::Ready,
+            target: None,
         }
     }
 }
@@ -89,7 +93,6 @@ impl FromWorld for EnemyLooks {
 #[derive(Resource, Default)]
 pub struct Run {
     pub seconds: f32,
-    pub kills: u32,
     next_wave: f32,
 }
 
@@ -171,7 +174,7 @@ fn spawn_waves(
     looks: Res<EnemyLooks>,
     ground: Ground,
     alive: Query<(), With<Enemy>>,
-    player: Single<&Transform, With<Player>>,
+    players: Query<&Transform, With<Player>>,
     mut run: ResMut<Run>,
     mut rng: ResMut<Rng>,
     mut commands: Commands,
@@ -189,10 +192,13 @@ fn spawn_waves(
     let wave = (3.0 + minutes * 3.0) as usize;
     for _ in 0..wave.max(options.swarm).min(room) {
         let limit = HALF_SIZE - 2.0;
-        // Try a few spots, and take the first that isn't on top of the player.
+        // Try a few spots, and take the first that isn't on top of a player.
         let spot = (0..8)
             .map(|_| Vec3::new(rng.range(-limit, limit), 0.0, rng.range(-limit, limit)))
-            .find(|spot| spot.distance(player.translation) > 12.0);
+            .find(|spot| {
+                let clear = |player: &Transform| spot.distance(player.translation) > 12.0;
+                players.iter().all(clear)
+            });
         let Some(spot) = spot else { continue };
         // Land on top of whatever is there.
         let spot = spot.with_y(ground.floor_below(spot.with_y(30.0)));
@@ -228,6 +234,7 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
                 body,
                 hop_in: rng.range(0.0, 0.5),
                 state: Attack::Ready,
+                target: None,
             },
             part_of_run(),
             Velocity::default(),
@@ -260,16 +267,32 @@ fn hop_and_attack(
     ground: Ground,
     mut rng: ResMut<Rng>,
     mut hits: MessageWriter<PlayerHit>,
-    player: Single<&Transform, (With<Player>, Without<Enemy>)>,
+    players: Query<(Entity, &Transform), (With<Player>, Without<Downed>, Without<Enemy>)>,
     mut enemies: Query<(&mut Transform, &mut Velocity, &mut Enemy)>,
 ) {
     let dt = time.delta_secs();
     let shape = Collider::sphere(RADIUS);
     for (mut transform, mut velocity, mut enemy) in &mut enemies {
-        let to_player = player.translation - transform.translation;
+        let here = transform.translation;
+        // Once it winds up it sticks to its target, who may have been warned about it.
+        let committed = match enemy.state {
+            Attack::WindingUp(_) => enemy.target.and_then(|target| players.get(target).ok()),
+            _ => None,
+        };
+        let target = committed.or_else(|| {
+            players.iter().min_by(|(_, a), (_, b)| {
+                let distance = |player: &Transform| player.translation.distance(here);
+                distance(a).total_cmp(&distance(b))
+            })
+        });
+        enemy.target = target.map(|(player, _)| player);
+        let to_player = target.map_or(Vec3::ZERO, |(_, player)| player.translation - here);
         let flat = Vec3::new(to_player.x, 0.0, to_player.z);
         let direction = flat.normalize_or_zero();
-        let in_range = flat.length() < ATTACK_RANGE && to_player.y.abs() < 1.5;
+        // Nobody to hit counts as out of range.
+        let in_range = target
+            .filter(|_| flat.length() < ATTACK_RANGE && to_player.y.abs() < 1.5)
+            .map(|(player, _)| player);
         let centre = transform.translation + Vec3::Y * RADIUS;
         let on_floor = velocity.0.y <= 0.0
             && ground
@@ -277,13 +300,16 @@ fn hop_and_attack(
                 .is_some_and(|floor| floor.normal.y > 0.4);
 
         enemy.state = match enemy.state {
-            Attack::Ready if in_range && on_floor => Attack::WindingUp(WIND_UP),
+            Attack::Ready if in_range.is_some() && on_floor => Attack::WindingUp(WIND_UP),
             Attack::Ready => Attack::Ready,
             Attack::WindingUp(left) if left > dt => Attack::WindingUp(left - dt),
             Attack::WindingUp(_) => {
                 // Stepping away during the wind-up avoids the hit.
-                if in_range {
-                    hits.write(PlayerHit(ATTACK_DAMAGE));
+                if let Some(player) = in_range {
+                    hits.write(PlayerHit {
+                        player,
+                        damage: ATTACK_DAMAGE,
+                    });
                 }
                 Attack::Recovering(0.7)
             }
@@ -372,6 +398,7 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ground::testing;
 
     #[test]
     fn the_difficulty_gets_its_name_from_the_run_time() {
@@ -388,5 +415,81 @@ mod tests {
         assert_eq!(at(480.0), "Derby Rules");
         assert_eq!(at(900.0), "Wipeout");
         assert_eq!(at(9000.0), "Wipeout");
+    }
+
+    /// A Slime at the origin on a floor, with a player at each of these places.
+    fn slime_among<const N: usize>(places: [Vec3; N]) -> (App, Entity, [Entity; N]) {
+        let floor = (
+            Collider::cuboid(100.0, 2.0, 100.0),
+            Transform::from_xyz(0.0, -1.0, 0.0),
+        );
+        let mut app = testing::app(60.0, [floor]);
+        app.add_message::<PlayerHit>()
+            .insert_resource(Rng::new(1))
+            .init_resource::<Struck>()
+            .add_systems(
+                Update,
+                (
+                    hop_and_attack,
+                    |mut hits: MessageReader<PlayerHit>, mut struck: ResMut<Struck>| {
+                        struck.0.extend(hits.read().map(|hit| hit.player));
+                    },
+                )
+                    .chain(),
+            );
+        let world = app.world_mut();
+        let slime = (Enemy::dummy(), Velocity::default(), Transform::default());
+        let slime = world.spawn(slime).id();
+        let players = places.map(|at| {
+            let place = Transform::from_translation(at);
+            world.spawn((Player, place)).id()
+        });
+        (app, slime, players)
+    }
+
+    /// Everyone who was hit, in order.
+    #[derive(Resource, Default)]
+    struct Struck(Vec<Entity>);
+
+    fn play(app: &mut App, seconds: f32) -> Vec<Entity> {
+        (0..(seconds * 60.0) as usize).for_each(|_| app.update());
+        std::mem::take(&mut app.world_mut().resource_mut::<Struck>().0)
+    }
+
+    #[test]
+    fn slimes_go_for_the_nearest_living_player() {
+        let (mut app, slime, [far, near]) = slime_among([Vec3::X * -9.0, Vec3::X * 6.0]);
+        let struck = play(&mut app, 4.0);
+        assert!(!struck.is_empty() && struck.iter().all(|&player| player == near));
+
+        app.world_mut().entity_mut(near).insert(Downed);
+        play(&mut app, 0.5);
+        let struck = play(&mut app, 6.0);
+        assert!(!struck.is_empty() && struck.iter().all(|&player| player == far));
+
+        // With nobody left, it stays where it is.
+        app.world_mut().entity_mut(far).insert(Downed);
+        play(&mut app, 1.0);
+        let at = |app: &App| app.world().get::<Transform>(slime).unwrap().translation;
+        let before = at(&app).with_y(0.0);
+        assert_eq!(play(&mut app, 2.0), []);
+        assert!(at(&app).with_y(0.0).distance(before) < 0.1);
+    }
+
+    #[test]
+    fn a_slime_strikes_only_the_player_it_wound_up_for() {
+        let (mut app, slime, [first, other]) = slime_among([Vec3::X * 1.5, Vec3::X * -1.8]);
+        play(&mut app, 0.2);
+        let strikes_in = |app: &App, player| {
+            let slime = app.world().get::<Enemy>(slime).unwrap();
+            slime.strikes_in(player)
+        };
+        assert!(strikes_in(&app, first).is_some());
+        assert!(strikes_in(&app, other).is_none(), "no warning for them");
+
+        // Stepping away works, even with someone else closer by.
+        let mut place = app.world_mut().get_mut::<Transform>(first).unwrap();
+        place.translation = Vec3::X * 5.0;
+        assert_eq!(play(&mut app, 0.6), []);
     }
 }

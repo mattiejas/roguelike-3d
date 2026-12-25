@@ -10,13 +10,13 @@ use bevy::{
 };
 
 use crate::{
-    combat::{Health, Hit},
+    combat::{Health, Hit, KillCount},
     demo::Options,
     enemy::{self, Enemy, EnemyLooks, Run, Waves},
     flow::{Flow, Go},
     items::{Inventory, Item, Pickup},
     menu,
-    player::{Intent, Look, Player, Velocity},
+    player::{Intent, LocalPlayer, Look, Velocity},
     rng::Rng,
     settings::{Setting, Settings},
 };
@@ -133,12 +133,12 @@ fn set(world: &mut World, setting: Setting, value: f32) {
     world.resource_mut::<Settings>().set(setting, value);
 }
 
-/// Change something about the player.
+/// Change something about the player on this computer.
 fn with_player<C: Component<Mutability = bevy::ecs::component::Mutable>>(
     world: &mut World,
     change: impl FnOnce(&mut C),
 ) {
-    let mut player = world.query_filtered::<&mut C, With<Player>>();
+    let mut player = world.query_filtered::<&mut C, With<LocalPlayer>>();
     if let Ok(mut component) = player.single_mut(world) {
         change(&mut component);
     }
@@ -154,9 +154,8 @@ fn resize(world: &mut World, percent: f32) {
 }
 
 fn set_run(world: &mut World, seconds: f32, kills: u32) {
-    let mut run = world.resource_mut::<Run>();
-    run.seconds = seconds;
-    run.kills = kills;
+    world.resource_mut::<Run>().seconds = seconds;
+    with_player(world, |player: &mut KillCount| player.0 = kills);
 }
 
 fn give(world: &mut World, item: Item, copies: u32) {
@@ -243,7 +242,7 @@ fn get_surrounded(world: &mut World) {
     let here = Vec3::new(-6.0, 0.1, 46.0);
     place(world, here);
     skate(world, 0.0);
-    world.resource_mut::<Look>().pitch = -0.1;
+    with_player(world, |look: &mut Look| look.pitch = -0.1);
     let spawned = world.run_system_once(
         move |mut commands: Commands, looks: Res<EnemyLooks>, mut rng: ResMut<Rng>| {
             for (x, z) in [(-1.6, 0.4), (1.7, 0.5), (-1.4, 1.0), (0.4, -9.0)] {
@@ -257,10 +256,14 @@ fn get_surrounded(world: &mut World) {
 
 /// Shoot at the nearest Slime in front until one of them winds up somewhere out of view.
 fn hit_and_warned(world: &mut World) -> bool {
-    world.resource_mut::<Intent>().fire = true;
+    with_player(world, |intent: &mut Intent| intent.fire = true);
     let hit = !world.resource::<Messages<Hit>>().is_empty();
+    let mut player = world.query_filtered::<Entity, With<LocalPlayer>>();
+    let Ok(you) = player.single(world) else {
+        return false;
+    };
     let mut slimes = world.query::<&Enemy>();
-    let about_to_strike = |slime: &Enemy| slime.strikes_in().is_some_and(|left| left < 0.25);
+    let about_to_strike = |slime: &Enemy| slime.strikes_in(you).is_some_and(|left| left < 0.25);
     hit && slimes.iter(world).any(about_to_strike)
 }
 

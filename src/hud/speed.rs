@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use super::{Since, approach};
 use crate::{
     panel::{Border, Panel},
-    player::{Player, Velocity},
+    player::{LocalPlayer, Velocity},
     settings::{Setting, Settings},
     skate,
     theme::{DESIGN, INK, PAPER, Theme, YELLOW, black},
@@ -117,7 +117,7 @@ fn has_room(eye: &Transform, view: &PerspectiveProjection, feet: Vec3, hud_size:
 pub fn update(
     time: Res<Time>,
     settings: Res<Settings>,
-    player: Single<(&Transform, &Velocity), With<Player>>,
+    player: Single<(&Transform, &Velocity), With<LocalPlayer>>,
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
     number: Single<(&mut Speed, &mut Text, &mut UiTransform)>,
     mut letters: Query<

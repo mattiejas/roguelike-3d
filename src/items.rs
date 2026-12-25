@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::{
     GameState, Step,
-    combat::EnemyKilled,
+    combat::{Downed, EnemyKilled},
     flow::part_of_run,
     player::Player,
     playground::START,
@@ -118,9 +118,12 @@ pub struct Explosion {
 #[derive(Component)]
 pub struct Pickup(pub Item);
 
-/// The player picked this up.
+/// A player picked this up.
 #[derive(Message)]
-pub struct Collected(pub Item);
+pub struct Collected {
+    pub by: Entity,
+    pub item: Item,
+}
 
 #[derive(Resource)]
 struct PickupLooks {
@@ -183,14 +186,22 @@ fn spin(time: Res<Time>, mut pickups: Query<&mut Transform, With<Pickup>>) {
 fn collect(
     mut commands: Commands,
     mut collected: MessageWriter<Collected>,
-    player: Single<(&Transform, &mut Inventory), With<Player>>,
+    mut players: Query<(Entity, &Transform, &mut Inventory), (With<Player>, Without<Downed>)>,
     pickups: Query<(Entity, &Transform, &Pickup)>,
 ) {
-    let (player, mut inventory) = player.into_inner();
-    for (entity, transform, pickup) in &pickups {
-        if transform.translation.distance(player.translation + Vec3::Y) < 1.3 {
-            inventory.add(pickup.0);
-            collected.write(Collected(pickup.0));
+    for (entity, transform, &Pickup(item)) in &pickups {
+        // Whoever is closest gets it.
+        let nearest = players
+            .iter_mut()
+            .map(|(by, player, inventory)| {
+                let reach = transform.translation.distance(player.translation + Vec3::Y);
+                (reach, by, inventory)
+            })
+            .filter(|(reach, ..)| *reach < 1.3)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, by, mut inventory)) = nearest {
+            inventory.add(item);
+            collected.write(Collected { by, item });
             commands.entity(entity).despawn();
         }
     }
@@ -240,5 +251,30 @@ mod tests {
         let one = holding(Item::VolatileHeart, 1).explosion().unwrap();
         let three = holding(Item::VolatileHeart, 3).explosion().unwrap();
         assert!(three.radius > one.radius && three.damage > one.damage);
+    }
+
+    #[test]
+    fn a_pickup_goes_to_the_closest_player_alone() {
+        let mut app = App::new();
+        app.add_message::<Collected>().add_systems(Update, collect);
+        let world = app.world_mut();
+        let players =
+            [-0.8, 0.5].map(|x| world.spawn((Player, Transform::from_xyz(x, 0.0, 0.0))).id());
+        let pickup = || (Pickup(Item::ChainSpark), Transform::from_xyz(0.0, 1.0, 0.0));
+        let held = |app: &App| {
+            players.map(|player| {
+                let inventory = app.world().get::<Inventory>(player).unwrap();
+                inventory.count(Item::ChainSpark)
+            })
+        };
+        world.spawn(pickup());
+        app.update();
+        assert_eq!(held(&app), [0, 1]);
+
+        // Someone Downed leaves it for the other.
+        app.world_mut().entity_mut(players[1]).insert(Downed);
+        app.world_mut().spawn(pickup());
+        app.update();
+        assert_eq!(held(&app), [1, 1]);
     }
 }

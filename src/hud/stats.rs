@@ -1,11 +1,13 @@
-//! The panel with the Run time, kills and difficulty.
+//! The panel with the Run time, your kills and the difficulty.
 
 use bevy::prelude::*;
 
 use super::Since;
 use crate::{
+    combat::KillCount,
     enemy::{Difficulty, Run},
     panel::{Border, Panel},
+    player::LocalPlayer,
     theme::{INK, PAPER, Theme, area, black},
 };
 
@@ -79,6 +81,7 @@ pub fn clock(seconds: f32) -> String {
 
 pub fn update(
     run: Res<Run>,
+    killed: Single<&KillCount, With<LocalPlayer>>,
     mut time: Single<&mut Text, With<Clock>>,
     kills: Single<(&mut Kills, &mut Text, &mut UiTransform), Without<Clock>>,
     icon: Single<(&mut Since, &mut UiTransform), (With<KillIcon>, Without<Kills>)>,
@@ -107,11 +110,11 @@ pub fn update(
 
     let (mut kills, mut number, mut number_place) = kills.into_inner();
     let (mut since, mut icon_place) = icon.into_inner();
-    if kills.0 != run.kills {
-        kills.0 = run.kills;
-        number.0 = run.kills.to_string();
+    if kills.0 != killed.0 {
+        kills.0 = killed.0;
+        number.0 = killed.0.to_string();
         // With more digits it needs some help to stay on the panel.
-        number_place.scale = Vec2::splat(match run.kills {
+        number_place.scale = Vec2::splat(match killed.0 {
             0..100 => 1.0,
             100..1000 => 0.78,
             _ => 0.6,
