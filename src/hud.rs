@@ -7,7 +7,7 @@ use crate::{
     combat::Health,
     enemy::Run,
     items::{Inventory, Item},
-    player::Player,
+    player::{Player, Velocity},
 };
 
 const INK: Color = Color::srgb(0.07, 0.05, 0.12);
@@ -182,27 +182,32 @@ fn build(mut commands: Commands) {
             bottom: px(20),
             ..absolute()
         })
-        .with_child(text(
-            "WASD move   Space jump   Mouse aim   Hold left click to shoot   Esc free mouse",
-            14.0,
+        .with_child((
+            text(
+                "WASD skate   Mouse aim   Left click shoot   T slimes on/off   Esc free mouse\n\
+                 Space jump, hold it at a wall to ride, let go to leap",
+                14.0,
+            ),
+            TextLayout::justify(Justify::Right),
         ));
 }
 
 fn update_stats(
     run: Res<Run>,
-    player: Single<(&Health, &Inventory), With<Player>>,
+    player: Single<(&Health, &Inventory, &Velocity), With<Player>>,
     mut fill: Single<&mut Node, (With<HealthFill>, Without<ItemRow>)>,
     mut health_text: Single<&mut Text, (With<HealthText>, Without<StatsText>, Without<ItemCount>)>,
     mut stats: Single<&mut Text, (With<StatsText>, Without<ItemCount>)>,
     mut rows: Query<(&ItemRow, &mut Node)>,
     mut counts: Query<(&ItemCount, &mut Text)>,
 ) {
-    let (health, inventory) = *player;
+    let (health, inventory, velocity) = *player;
     fill.width = percent(100.0 * health.current / health.max);
     health_text.0 = format!("{:.0} / {:.0}", health.current.ceil(), health.max);
     let seconds = run.seconds as u32;
     stats.0 = format!(
-        "{:02}:{:02}   Kills {}",
+        "{:.0} km/h   {:02}:{:02}   Kills {}",
+        velocity.0.length() * 3.6,
         seconds / 60,
         seconds % 60,
         run.kills

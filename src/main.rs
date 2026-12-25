@@ -1,11 +1,13 @@
-mod arena;
 mod combat;
 mod demo;
 mod enemy;
+mod ground;
 mod hud;
 mod items;
 mod player;
+mod playground;
 mod rng;
+mod skate;
 mod toon;
 
 use std::time::Duration;
@@ -56,7 +58,8 @@ fn main() {
     .add_plugins((
         toon::plugin,
         rng::plugin,
-        arena::plugin,
+        ground::plugin,
+        playground::plugin,
         player::plugin,
         enemy::plugin,
         combat::plugin,

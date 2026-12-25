@@ -6,8 +6,8 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     GameState, Step,
-    arena::Blocks,
     enemy::{self, Enemy, Run},
+    ground::Ground,
     items::Inventory,
     player::{Intent, Look, Player},
     rng::Rng,
@@ -122,7 +122,7 @@ fn shoot(
     time: Res<Time>,
     intent: Res<Intent>,
     look: Res<Look>,
-    blocks: Res<Blocks>,
+    ground: Ground,
     effects: Res<Effects>,
     camera: Single<&Transform, With<Camera3d>>,
     player: Single<(&Transform, &Inventory, &mut FireCooldown), With<Player>>,
@@ -144,7 +144,7 @@ fn shoot(
     let distance = enemies
         .iter()
         .filter_map(|enemy| ray_sphere(start, forward, enemy_centre(enemy), enemy::RADIUS))
-        .fold(blocks.ray(start, forward, 80.0), f32::min);
+        .fold(ground.ray(start, forward, 120.0), f32::min);
     let target = start + forward * distance.max(1.5);
 
     let muzzle = player.transform_point(Vec3::new(0.55, 1.0, -0.8));
@@ -164,7 +164,7 @@ fn shoot(
 fn fly(
     mut commands: Commands,
     time: Res<Time>,
-    blocks: Res<Blocks>,
+    ground: Ground,
     mut hits: MessageWriter<Hit>,
     mut shots: Query<(Entity, &mut Transform, &mut Shot)>,
     enemies: Query<(Entity, &Transform), (With<Enemy>, Without<Shot>)>,
@@ -175,7 +175,7 @@ fn fly(
         let origin = transform.translation;
         let travel = shot.velocity.length() * dt;
         let direction = shot.velocity.normalize_or_zero();
-        let wall = blocks.ray(origin, direction, travel);
+        let wall = ground.ray(origin, direction, travel);
         let struck = enemies
             .iter()
             .filter_map(|(enemy, at)| {
@@ -208,7 +208,7 @@ fn damage_enemies(
     mut rng: ResMut<Rng>,
     mut run: ResMut<Run>,
     effects: Res<Effects>,
-    blocks: Res<Blocks>,
+    ground: Ground,
     inventory: Single<&Inventory, With<Player>>,
     mut enemies: Query<(Entity, &Transform, &mut Health, &Enemy)>,
 ) {
@@ -282,7 +282,7 @@ fn damage_enemies(
             }
             run.kills += 1;
             killed.write(EnemyKilled {
-                floor: Vec3::new(floor.x, blocks.floor_below(floor, 0.3), floor.z),
+                floor: Vec3::new(floor.x, ground.floor_below(floor), floor.z),
             });
             commands.entity(hit.enemy).despawn();
         }
@@ -307,7 +307,7 @@ fn damage_player(
     if health.current <= 0.0 {
         health.current = 0.0;
         transform.rotate_local_z(1.45);
-        transform.translation.y += crate::player::RADIUS;
+        transform.translation.y += crate::skate::RADIUS;
         next.set(GameState::Dead);
     } else {
         health.current = (health.current + PLAYER_REGEN * time.delta_secs()).min(health.max);
@@ -376,16 +376,15 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::player::follow_player;
+    use crate::{ground::testing, player::follow_player};
 
     /// Fire once at an enemy placed under the crosshair, and report whether it was hit.
     fn hits_what_the_crosshair_covers(look: Look, distance: f32) -> bool {
         let forward = look.rotation() * Vec3::NEG_Z;
         let facing = Quat::from_rotation_y(look.yaw);
-        let mut world = World::new();
-        world.init_resource::<Blocks>();
+        let mut app = testing::app(60.0, []);
+        let world = app.world_mut();
         world.init_resource::<Messages<Hit>>();
-        world.init_resource::<Time>();
         world.insert_resource(look);
         world.insert_resource(Intent {
             fire: true,
