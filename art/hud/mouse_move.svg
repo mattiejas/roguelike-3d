@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="96" viewBox="0 0 72 48">
+  <defs>
+    <path id="mouse" d="M23 16.500a13 13.500 0 0 1 26 0v14a13 13.500 0 0 1-26 0z"/>
+    <path id="arrow" d="M20 24H13.500V17L3.500 24"/>
+    <clipPath id="in"><use href="#mouse"/></clipPath>
+  </defs>
+  <g fill="#120D1F" stroke="#120D1F" stroke-linejoin="round"><use href="#mouse" y="1" stroke-width="4"/></g>
+  <g clip-path="url(#in)">
+    <path fill="#FFF7E6" d="M0 0h72v48H0z"/>
+    <path fill="#E9D9BC" d="M43 0Q47 34 23 41V48H72V0z"/>
+  </g>
+  <g fill="none" stroke="#120D1F" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#mouse" stroke-width="3.200"/>
+    <path stroke-width="2.600" d="M36 4v5M36 16v4.500M23 20.500h26"/>
+    <path fill="#FFCB2E" stroke-width="2.400" d="M33.700 11.300a2.300 2.300 0 0 1 4.600 0v3.900a2.300 2.300 0 0 1-4.600 0z"/>
+  </g>
+  <g fill="#F2478C" stroke="#120D1F" stroke-width="5" stroke-linejoin="round" paint-order="stroke">
+    <path d="M3.500 24L12 15.500V21H17.500V27H12V32.500z"/>
+    <path d="M68.500 24L60 15.500V21H54.500V27H60V32.500z"/>
+  </g>
+</svg>

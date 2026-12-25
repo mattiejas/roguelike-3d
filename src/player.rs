@@ -1,7 +1,5 @@
 //! The player, their input, and the over-the-shoulder camera.
 
-use std::f32::consts::FRAC_PI_2;
-
 use avian3d::prelude::Collider;
 use bevy::{
     anti_alias::fxaa::Fxaa,
@@ -11,24 +9,25 @@ use bevy::{
     },
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
-    window::{CursorGrabMode, CursorOptions},
 };
 
 use crate::{
     GameState, Step,
     combat::{FireCooldown, Health},
     demo::is_scripted,
+    flow::{HeldFromMenu, Screen, part_of_run},
     ground::Ground,
     items::Inventory,
     playground::START,
-    skate::{Controls, RADIUS, Skating, Surface, shape},
+    settings::{Setting, Settings},
+    skate::{Controls, Skating, Surface, shape},
+    skater::{self, Part},
     toon::{ToonMaterial, toon},
 };
 
 const MOUSE_SENSITIVITY: f32 = 0.0025;
-/// The view widens with speed, in degrees.
-const NARROW_VIEW: f32 = 60.0;
-const WIDE_VIEW: f32 = 78.0;
+/// How much the view widens with speed, in degrees.
+const SPEED_VIEW: f32 = 18.0;
 
 #[derive(Component)]
 pub struct Player;
@@ -39,7 +38,7 @@ struct Body;
 
 /// Points where the player is going, while the rest faces where they aim.
 #[derive(Component)]
-struct Skates;
+struct Legs;
 
 #[derive(Component, Default)]
 pub struct Velocity(pub Vec3);
@@ -78,10 +77,7 @@ impl Look {
 fn spawn_camera(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
-        Projection::from(PerspectiveProjection {
-            fov: NARROW_VIEW.to_radians(),
-            ..default()
-        }),
+        Projection::from(PerspectiveProjection::default()),
         // Keep the flat colours exactly as authored.
         Tonemapping::None,
         DebandDither::Disabled,
@@ -101,71 +97,33 @@ fn spawn_player(
     mut materials: ResMut<Assets<ToonMaterial>>,
 ) {
     *look = Look::default();
-    let suit = materials.add(toon(Color::srgb(0.95, 0.45, 0.25)));
-    let visor = materials.add(toon(Color::srgb(0.35, 0.85, 0.95)));
-    let metal = materials.add(toon(Color::srgb(0.32, 0.32, 0.42)));
-    let boot = materials.add(toon(Color::srgb(0.98, 0.95, 0.90)));
-    let wheel = materials.add(toon(Color::srgb(0.98, 0.35, 0.60)));
-
-    let boot_mesh = meshes.add(Cuboid::new(0.24, 0.22, 0.52));
-    let wheel_mesh = meshes.add(Cylinder::new(0.09, 0.3));
+    let mut dress = |parts: Vec<Part>| {
+        let paint = |part: Part| {
+            let material = MeshMaterial3d(materials.add(toon(part.color)));
+            (Mesh3d(meshes.add(part.mesh)), material, part.transform)
+        };
+        parts.into_iter().map(paint).collect::<Vec<_>>()
+    };
+    let (upper, lower) = (dress(skater::body()), dress(skater::legs()));
 
     let body = commands
-        .spawn((
-            Body,
-            Transform::default(),
-            Visibility::default(),
-            children![
-                (
-                    Mesh3d(meshes.add(Capsule3d::new(RADIUS, 0.6))),
-                    MeshMaterial3d(suit),
-                    Transform::from_xyz(0.0, 1.05, 0.0),
-                ),
-                (
-                    Mesh3d(meshes.add(Capsule3d::new(0.17, 0.3))),
-                    MeshMaterial3d(visor),
-                    Transform::from_xyz(0.0, 1.42, -0.34)
-                        .with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
-                ),
-                (
-                    Mesh3d(meshes.add(Cuboid::new(0.4, 0.65, 0.25))),
-                    MeshMaterial3d(metal.clone()),
-                    Transform::from_xyz(0.0, 1.0, 0.48),
-                ),
-                (
-                    Mesh3d(meshes.add(Cuboid::new(0.16, 0.2, 0.75))),
-                    MeshMaterial3d(metal),
-                    Transform::from_xyz(0.55, 1.0, -0.35),
-                ),
-            ],
-        ))
-        .id();
-    let skates = commands
-        .spawn((Skates, Transform::default(), Visibility::default()))
-        .with_children(|skates| {
-            // One foot a little ahead, as if mid-stride.
-            for (x, z) in [(-0.2, -0.14), (0.2, 0.14)] {
-                skates.spawn((
-                    Mesh3d(boot_mesh.clone()),
-                    MeshMaterial3d(boot.clone()),
-                    Transform::from_xyz(x, 0.27, z),
-                ));
-                for axle in [-0.16, 0.16] {
-                    skates.spawn((
-                        Mesh3d(wheel_mesh.clone()),
-                        MeshMaterial3d(wheel.clone()),
-                        Transform::from_xyz(x, 0.09, z + axle)
-                            .with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
-                    ));
-                }
+        .spawn((Body, Transform::default(), Visibility::default()))
+        .with_children(|body| {
+            for part in upper {
+                body.spawn(part);
             }
+            body.spawn((Legs, Transform::default(), Visibility::default()))
+                .with_children(|legs| {
+                    for part in lower {
+                        legs.spawn(part);
+                    }
+                });
         })
         .id();
-    commands.entity(body).add_child(skates);
     commands
         .spawn((
             Player,
-            DespawnOnExit(GameState::Dead),
+            part_of_run(),
             Velocity::default(),
             Skating::default(),
             Health::full(100.0),
@@ -181,23 +139,17 @@ fn read_input(
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
     mouse: Res<AccumulatedMouseMotion>,
-    mut cursor: Single<&mut CursorOptions>,
+    settings: Res<Settings>,
+    held: Res<HeldFromMenu>,
     mut look: ResMut<Look>,
     mut intent: ResMut<Intent>,
 ) {
-    let was_captured = cursor.grab_mode == CursorGrabMode::Locked;
-    if keys.just_pressed(KeyCode::Escape) {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
-    } else if buttons.just_pressed(MouseButton::Left) && !was_captured {
-        cursor.grab_mode = CursorGrabMode::Locked;
-        cursor.visible = false;
+    let mut turn = mouse.delta * MOUSE_SENSITIVITY * settings.get(Setting::MouseSensitivity);
+    if settings.is_on(Setting::InvertLook) {
+        turn.y = -turn.y;
     }
-
-    if was_captured {
-        look.yaw -= mouse.delta.x * MOUSE_SENSITIVITY;
-        look.pitch = (look.pitch - mouse.delta.y * MOUSE_SENSITIVITY).clamp(-1.3, 1.0);
-    }
+    look.yaw -= turn.x;
+    look.pitch = (look.pitch - turn.y).clamp(-1.3, 1.0);
 
     let axis = |negative, positive| {
         keys.pressed(positive) as i8 as f32 - keys.pressed(negative) as i8 as f32
@@ -206,9 +158,8 @@ fn read_input(
         axis(KeyCode::KeyA, KeyCode::KeyD),
         axis(KeyCode::KeyS, KeyCode::KeyW),
     );
-    intent.jump = keys.pressed(KeyCode::Space);
-    // The click that captures the mouse shouldn't also shoot.
-    intent.fire = was_captured && buttons.pressed(MouseButton::Left);
+    intent.jump = keys.pressed(KeyCode::Space) && !held.jump;
+    intent.fire = buttons.pressed(MouseButton::Left) && !held.fire;
 }
 
 /// The player's collision shape, built once.
@@ -250,12 +201,12 @@ fn move_player(
     }
 }
 
-/// Lean with slopes and away from walls, and point the skates where they're going.
+/// Lean with slopes and away from walls, and point the legs where they're going.
 fn pose(
     time: Res<Time>,
     player: Single<(&Transform, &Velocity, &Skating), With<Player>>,
     body: Single<&mut Transform, (With<Body>, Without<Player>)>,
-    skates: Single<&mut Transform, (With<Skates>, Without<Body>, Without<Player>)>,
+    legs: Single<&mut Transform, (With<Legs>, Without<Body>, Without<Player>)>,
 ) {
     let (player, velocity, skating) = *player;
     let blend = 1.0 - (-12.0 * time.delta_secs()).exp();
@@ -272,8 +223,8 @@ fn pose(
     let heading = to_local * velocity.0;
     if heading.xz().length() > 1.0 {
         let turn = Quat::from_rotation_y((-heading.x).atan2(-heading.z));
-        let mut skates = skates.into_inner();
-        skates.rotation = skates.rotation.slerp(turn, blend);
+        let mut legs = legs.into_inner();
+        legs.rotation = legs.rotation.slerp(turn, blend);
     }
 }
 
@@ -301,6 +252,7 @@ impl Default for Rig {
 fn steady_camera(
     time: Res<Time>,
     look: Res<Look>,
+    settings: Res<Settings>,
     mut rig: ResMut<Rig>,
     player: Single<(&Velocity, &Skating), With<Player>>,
     mut projection: Single<&mut Projection, With<Camera3d>>,
@@ -324,7 +276,8 @@ fn steady_camera(
     rig.rush += (rush - rig.rush) * ease(4.0);
 
     if let Projection::Perspective(view) = &mut **projection {
-        view.fov = NARROW_VIEW.lerp(WIDE_VIEW, rig.rush).to_radians();
+        let degrees = settings.get(Setting::FieldOfView) + SPEED_VIEW * rig.rush;
+        view.fov = degrees.to_radians();
     }
 }
 
@@ -355,10 +308,10 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                read_input.in_set(Step::Input).run_if(not(is_scripted)),
-                move_player
-                    .in_set(Step::Move)
-                    .run_if(in_state(GameState::Playing)),
+                read_input
+                    .in_set(Step::Input)
+                    .run_if(in_state(Screen::Playing).and_then(not(is_scripted))),
+                move_player.in_set(Step::Move),
                 (
                     pose.run_if(in_state(GameState::Playing)),
                     steady_camera,
@@ -610,55 +563,62 @@ mod tests {
     }
 
     #[test]
-    fn clicking_captures_the_mouse_before_it_shoots() {
+    fn the_mouse_turns_as_fast_and_in_the_direction_you_set() {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<Intent>()
-            .init_resource::<Look>()
+            .init_resource::<Settings>()
+            .init_resource::<HeldFromMenu>()
             .insert_resource(AccumulatedMouseMotion {
-                delta: Vec2::new(100.0, 0.0),
+                delta: Vec2::new(100.0, 40.0),
             })
             .add_systems(Update, read_input);
-        let window = app.world_mut().spawn(CursorOptions::default()).id();
-        let grab = |app: &App| app.world().get::<CursorOptions>(window).unwrap().grab_mode;
-        let press = |app: &mut App, button| {
-            app.world_mut()
-                .resource_mut::<ButtonInput<MouseButton>>()
-                .press(button);
+        let mut turn = |settings: Settings| {
+            app.insert_resource(settings);
+            app.insert_resource(Look {
+                yaw: 0.0,
+                pitch: 0.0,
+            });
+            app.update();
+            let look = app.world().resource::<Look>();
+            Vec2::new(look.yaw, look.pitch)
         };
 
-        app.update();
-        assert_eq!(
-            app.world().resource::<Look>().yaw,
-            0.0,
-            "mouse is still free"
-        );
+        let normal = turn(Settings::default());
+        assert!(normal.x < 0.0, "right turns right");
+        assert!(normal.y < 0.0, "down looks down");
 
-        press(&mut app, MouseButton::Left);
-        app.update();
-        assert_eq!(grab(&app), CursorGrabMode::Locked);
-        assert!(!app.world().resource::<Intent>().fire);
+        let mut settings = Settings::default();
+        settings.set(Setting::MouseSensitivity, 2.0);
+        settings.set(Setting::InvertLook, 1.0);
+        let changed = turn(settings);
+        assert!((changed - normal * Vec2::new(2.0, -2.0)).length() < 1e-5);
+    }
 
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .clear();
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyW);
-        app.update();
-        let intent = app.world().resource::<Intent>();
-        assert!(intent.fire);
-        assert_eq!(intent.movement, Vec2::Y);
-        assert!(
-            app.world().resource::<Look>().yaw < 0.0,
-            "right turns right"
-        );
-
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::Escape);
-        app.update();
-        assert_eq!(grab(&app), CursorGrabMode::None);
+    #[test]
+    fn a_press_meant_for_a_menu_neither_jumps_nor_shoots() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<Intent>()
+            .init_resource::<Look>()
+            .init_resource::<Settings>()
+            .add_systems(Update, read_input);
+        let world = app.world_mut();
+        let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::Space);
+        let mut buttons = world.resource_mut::<ButtonInput<MouseButton>>();
+        buttons.press(MouseButton::Left);
+        for held in [true, false] {
+            app.insert_resource(HeldFromMenu {
+                jump: held,
+                fire: held,
+            });
+            app.update();
+            let intent = app.world().resource::<Intent>();
+            assert_eq!((intent.jump, intent.fire), (!held, !held));
+        }
     }
 }

@@ -8,14 +8,33 @@ Right now it is a skating playground:
 
     cargo run
 
-| Key | |
+| While playing | |
 |---|---|
 | WASD | Skate |
 | Space | Jump. Hold it next to a wall to ride, let go to leap off |
 | Mouse, left click | Aim, shoot |
-| T | Start or stop the slimes |
-| Esc | Free the mouse |
-| R | Restart after dying |
+| T | Start or stop the Slimes |
+| Esc | Pause. Switching to another window does too |
+
+| In a menu | |
+|---|---|
+| Up and down, W and S, or the mouse | Select |
+| Enter, Space or left click | Confirm |
+| Left and right, A and D, or drag | Change a setting |
+| Esc | Back, or resume |
+| R | Skate again after dying |
+
+| Setting | |
+|---|---|
+| Mouse sensitivity | 0.2 to 2.0 |
+| Invert vertical look | Off or on |
+| Field of view | 50° to 80°, standing still. Speed widens it |
+| Speed lines | The lines and paper frame when going fast, off or on |
+| HUD size | 80% to 130% |
+| Fullscreen | Off or on |
+
+Settings are kept in `Roguelike 3D/settings.txt`, in `~/Library/Application Support` on macOS
+and `%APPDATA%` on Windows.
 
 ## Where things are
 
@@ -24,22 +43,36 @@ Right now it is a skating playground:
 | `src/skate.rs` | How the Skater moves. The numbers that decide the feel are at the top |
 | `src/playground.rs` | Ramps, quarter-pipes and walls |
 | `src/ground.rs` | Collision queries shared by everything that moves |
-| `src/player.rs` | Input, the player's model, camera |
+| `src/player.rs` | Input, movement, camera |
+| `src/skater.rs` | What the Skater looks like |
 | `src/enemy.rs` | Slimes, spawning, difficulty over time |
 | `src/combat.rs` | Shots, damage, on-hit and on-kill effects |
 | `src/items.rs` | Items and how they stack |
 | `src/toon.wesl`, `src/toon.rs` | Cel shading and ink outlines |
-| `src/hud.rs` | Interface |
-| `src/demo.rs` | Self-playing modes for testing |
+| `src/flow.rs` | Which screen is up, starting and pausing a Run |
+| `src/hud.rs`, `src/hud/` | What you see while playing: health, speed, Items, Run time, warnings |
+| `src/hud/rush.wesl` | The paper frame and speed lines when going fast |
+| `src/menu.rs`, `src/menu/` | Title, pause, settings and death. How pages come and go, and how you choose |
+| `src/theme.rs` | Colours, fonts, images and placement for the HUD and menus |
+| `src/panel.wesl`, `src/panel.rs` | Inked comic panels, bursts and meters |
+| `src/parts.rs` | Item cards and keycaps, which the HUD and menus share |
+| `src/settings.rs` | What can be set, and the file that remembers it |
+| `src/demo.rs`, `src/ui_tour.rs` | Self-running modes for testing |
 
 ## Checking changes
 
     cargo test
     cargo run -- --tour shots
-    cargo run -- --demo shots --swarm 250
 
-The tour skates a few set lines, and the demo fights by itself and logs the frame rate. Both
-save screenshots to `shots` and exit within 20 seconds.
+| Option | |
+|---|---|
+| `--tour <folder>` | Skates a few set lines |
+| `--demo <folder>` | Fights by itself, dies, restarts, and logs the frame rate |
+| `--swarm <number>` | Starts the demo with that many Slimes |
+| `--ui <folder>` | Goes through every screen and HUD situation |
+
+Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by
+themselves within half a minute.
 
 GitHub builds and tests every push on macOS and Windows. Each build's game can be downloaded
 from its page under Actions for a week.

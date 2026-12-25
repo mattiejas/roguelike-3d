@@ -1,27 +1,28 @@
 mod combat;
 mod demo;
 mod enemy;
+mod flow;
 mod ground;
 mod hud;
 mod items;
+mod menu;
+mod panel;
+mod parts;
 mod player;
 mod playground;
 mod rng;
+mod settings;
 mod skate;
+mod skater;
+mod theme;
 mod toon;
+mod ui_tour;
 
 use std::time::Duration;
 
 use bevy::{prelude::*, window::WindowResolution};
 
-/// Everything in a run carries `DespawnOnExit(GameState::Dead)`, so it stays visible behind
-/// the death screen and is cleared just before the next run spawns.
-#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum GameState {
-    #[default]
-    Playing,
-    Dead,
-}
+use flow::GameState;
 
 /// The order gameplay runs in each frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,7 +44,7 @@ fn main() {
         }),
         ..default()
     }))
-    .init_state::<GameState>()
+    .insert_resource(demo::Options::from_args(std::env::args().skip(1)))
     .configure_sets(
         Update,
         (
@@ -56,6 +57,14 @@ fn main() {
             .chain(),
     )
     .add_plugins((
+        flow::plugin,
+        settings::plugin,
+        theme::plugin,
+        panel::plugin,
+        hud::plugin,
+        menu::plugin,
+    ))
+    .add_plugins((
         toon::plugin,
         rng::plugin,
         ground::plugin,
@@ -64,9 +73,8 @@ fn main() {
         enemy::plugin,
         combat::plugin,
         items::plugin,
-        hud::plugin,
-        demo::plugin,
-    ));
+    ))
+    .add_plugins((demo::plugin, ui_tour::plugin));
     // After a hitch, slow down rather than letting things jump through walls.
     app.world_mut()
         .resource_mut::<Time<Virtual>>()

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="288" viewBox="0 0 640 144">
+  <style>
+    @font-face { font-family: Knewave; src: url(../../assets/fonts/Knewave-Regular.ttf) }
+    text { font-family: Knewave; text-anchor: middle }
+  </style>
+  <defs>
+    <!-- Ten cells of 64x72, each letter a bit bigger than the last -->
+    <g id="slow">
+      <text id="w0" transform="translate(29.5 47.9) rotate(-7 0 -12.9)" font-size="39.0">W</text>
+      <text id="h1" transform="translate(93.5 48.6) rotate(2 0 -13.6)" font-size="41.2">H</text>
+      <text id="o2" transform="translate(157.5 49.3) rotate(-6 0 -14.3)" font-size="43.4">O</text>
+      <text id="o3" transform="translate(221.5 50.0) rotate(4 0 -15.0)" font-size="45.6">O</text>
+    </g>
+    <g id="fast">
+      <text id="o4" transform="translate(285.5 50.8) rotate(-7 0 -15.8)" font-size="47.8">O</text>
+      <text id="o5" transform="translate(349.5 51.5) rotate(3 0 -16.5)" font-size="50.0">O</text>
+      <text id="o6" transform="translate(413.5 52.2) rotate(-5 0 -17.2)" font-size="52.2">O</text>
+      <text id="o7" transform="translate(477.5 53.0) rotate(5 0 -18.0)" font-size="54.4">O</text>
+      <text id="s8" transform="translate(541.5 53.7) rotate(-7 0 -18.7)" font-size="56.6">S</text>
+      <text id="h9" transform="translate(605.5 54.4) rotate(4 0 -19.4)" font-size="58.8">H</text>
+    </g>
+    <g id="word"><use href="#slow"/><use href="#fast"/></g>
+    <linearGradient id="yellow" x1="0" y1="0" x2=".12" y2="1"><stop offset=".48" stop-color="#FFE68A"/><stop offset=".48" stop-color="#FFCB2E"/></linearGradient>
+    <linearGradient id="pink" x1="0" y1="0" x2=".12" y2="1"><stop offset=".48" stop-color="#FF8DB8"/><stop offset=".48" stop-color="#F2478C"/></linearGradient>
+    <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(28)">
+      <path fill="#DDEFF5" d="M0 0h4v4H0z"/><path fill="#C3E1ED" d="M0 0h1v4H0z"/>
+    </pattern>
+  </defs>
+  <g stroke-linejoin="round" stroke="#120D1F" fill="#120D1F" stroke-width="8">
+    <use href="#word"/><use href="#word" x="1" y="1.500"/><use href="#word" x="2" y="3"/><use href="#word" x="2.600" y="4.200"/>
+  </g>
+  <use href="#slow" fill="url(#yellow)"/>
+  <use href="#fast" fill="url(#pink)"/>
+  <g transform="translate(-1.5 72)" stroke-linejoin="round" opacity=".9">
+    <use href="#word" fill="url(#hatch)" stroke="#4FA3D1" stroke-width="3.600" paint-order="stroke"/>
+  </g>
+</svg>

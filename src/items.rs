@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use crate::{
     GameState, Step,
     combat::EnemyKilled,
-    hud::Toast,
+    flow::part_of_run,
     player::Player,
     playground::START,
     rng::Rng,
@@ -47,6 +47,27 @@ impl Item {
             Item::QuickTrigger => Color::srgb(1.0, 0.80, 0.25),
             Item::ChainSpark => Color::srgb(0.40, 0.75, 1.0),
             Item::VolatileHeart => Color::srgb(1.0, 0.35, 0.45),
+        }
+    }
+
+    pub fn is_rare(self) -> bool {
+        self == Item::VolatileHeart
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Item::QuickTrigger => "items/quick_trigger.png",
+            Item::ChainSpark => "items/chain_spark.png",
+            Item::VolatileHeart => "items/volatile_heart.png",
+        }
+    }
+
+    /// What its card is printed on.
+    pub fn paper(self) -> Color {
+        match self {
+            Item::QuickTrigger => Color::srgb_u8(0xFF, 0xE3, 0xA3),
+            Item::ChainSpark => Color::srgb_u8(0xBF, 0xE3, 0xF2),
+            Item::VolatileHeart => Color::srgb_u8(0xFF, 0xE3, 0xEC),
         }
     }
 }
@@ -97,6 +118,10 @@ pub struct Explosion {
 #[derive(Component)]
 pub struct Pickup(pub Item);
 
+/// The player picked this up.
+#[derive(Message)]
+pub struct Collected(pub Item);
+
 #[derive(Resource)]
 struct PickupLooks {
     mesh: Handle<Mesh>,
@@ -119,7 +144,7 @@ impl FromWorld for PickupLooks {
 fn spawn_pickup(commands: &mut Commands, looks: &PickupLooks, item: Item, position: Vec3) {
     commands.spawn((
         Pickup(item),
-        DespawnOnExit(GameState::Dead),
+        part_of_run(),
         Mesh3d(looks.mesh.clone()),
         MeshMaterial3d(looks.materials[item as usize].clone()),
         Transform::from_translation(position + Vec3::Y),
@@ -157,7 +182,7 @@ fn spin(time: Res<Time>, mut pickups: Query<&mut Transform, With<Pickup>>) {
 
 fn collect(
     mut commands: Commands,
-    mut toast: ResMut<Toast>,
+    mut collected: MessageWriter<Collected>,
     player: Single<(&Transform, &mut Inventory), With<Player>>,
     pickups: Query<(Entity, &Transform, &Pickup)>,
 ) {
@@ -165,7 +190,7 @@ fn collect(
     for (entity, transform, pickup) in &pickups {
         if transform.translation.distance(player.translation + Vec3::Y) < 1.3 {
             inventory.add(pickup.0);
-            toast.show(pickup.0);
+            collected.write(Collected(pickup.0));
             commands.entity(entity).despawn();
         }
     }
@@ -173,14 +198,16 @@ fn collect(
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<PickupLooks>()
+        .add_message::<Collected>()
         .add_systems(OnEnter(GameState::Playing), spawn_starting_items)
         .add_systems(
             Update,
             (
                 collect.in_set(Step::Move),
-                (drop_items, spin).in_set(Step::Present),
-            )
-                .run_if(in_state(GameState::Playing)),
+                (drop_items, spin)
+                    .in_set(Step::Present)
+                    .run_if(in_state(GameState::Playing)),
+            ),
         );
 }
 
