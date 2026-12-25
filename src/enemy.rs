@@ -1,13 +1,15 @@
 //! Slimes: they hop towards the player, wind up, and lunge. Spawns and health ramp with time.
 
+use avian3d::prelude::Collider;
 use bevy::prelude::*;
 
 use crate::{
     GameState, Step,
-    arena::{Blocks, HALF_SIZE},
     combat::{Flash, Health, PlayerHit},
     demo::Options,
+    ground::Ground,
     player::{Player, Velocity},
+    playground::HALF_SIZE,
     rng::Rng,
     toon::{ToonMaterial, toon},
 };
@@ -86,11 +88,21 @@ fn start_run(mut run: ResMut<Run>) {
     };
 }
 
+/// Whether slimes keep coming. Off at first, so there's room to practise skating.
+#[derive(Resource, Default)]
+pub struct Waves(pub bool);
+
+fn toggle_waves(keys: Res<ButtonInput<KeyCode>>, mut waves: ResMut<Waves>) {
+    if keys.just_pressed(KeyCode::KeyT) {
+        waves.0 = !waves.0;
+    }
+}
+
 fn spawn_waves(
     time: Res<Time>,
     options: Res<Options>,
     looks: Res<EnemyLooks>,
-    blocks: Res<Blocks>,
+    ground: Ground,
     alive: Query<(), With<Enemy>>,
     player: Single<&Transform, With<Player>>,
     mut run: ResMut<Run>,
@@ -115,7 +127,8 @@ fn spawn_waves(
             .map(|_| Vec3::new(rng.range(-limit, limit), 0.0, rng.range(-limit, limit)))
             .find(|spot| spot.distance(player.translation) > 12.0);
         let Some(spot) = spot else { continue };
-        let spot = blocks.push_out(spot, RADIUS, RADIUS * 2.0);
+        // Land on top of whatever is there.
+        let spot = spot.with_y(ground.floor_below(spot.with_y(30.0)));
         spawn(
             &mut commands,
             &looks,
@@ -177,20 +190,24 @@ fn spread_out(time: Res<Time>, mut enemies: Query<&mut Transform, With<Enemy>>) 
 
 fn hop_and_attack(
     time: Res<Time>,
-    blocks: Res<Blocks>,
+    ground: Ground,
     mut rng: ResMut<Rng>,
     mut hits: MessageWriter<PlayerHit>,
     player: Single<&Transform, (With<Player>, Without<Enemy>)>,
     mut enemies: Query<(&mut Transform, &mut Velocity, &mut Enemy)>,
 ) {
     let dt = time.delta_secs();
+    let shape = Collider::sphere(RADIUS);
     for (mut transform, mut velocity, mut enemy) in &mut enemies {
         let to_player = player.translation - transform.translation;
         let flat = Vec3::new(to_player.x, 0.0, to_player.z);
         let direction = flat.normalize_or_zero();
         let in_range = flat.length() < ATTACK_RANGE && to_player.y.abs() < 1.5;
-        let floor = blocks.floor_below(transform.translation, RADIUS);
-        let on_floor = transform.translation.y <= floor + 0.01;
+        let centre = transform.translation + Vec3::Y * RADIUS;
+        let on_floor = velocity.0.y <= 0.0
+            && ground
+                .touch(&shape, centre, Vec3::NEG_Y, 0.06)
+                .is_some_and(|floor| floor.normal.y > 0.4);
 
         enemy.state = match enemy.state {
             Attack::Ready if in_range && on_floor => Attack::WindingUp(WIND_UP),
@@ -208,8 +225,7 @@ fn hop_and_attack(
         };
 
         if on_floor {
-            velocity.0.x = 0.0;
-            velocity.0.z = 0.0;
+            velocity.0 = Vec3::ZERO;
             enemy.hop_in -= dt;
             if enemy.hop_in <= 0.0 && matches!(enemy.state, Attack::Ready) {
                 velocity.0 = direction * SPEED * 1.25 + Vec3::Y * HOP_SPEED * rng.range(0.7, 1.0);
@@ -218,14 +234,9 @@ fn hop_and_attack(
         }
         velocity.0.y -= GRAVITY * dt;
 
-        let moved = transform.translation + velocity.0 * dt;
-        let mut position = blocks.push_out(moved, RADIUS, RADIUS * 2.0);
-        let floor = blocks.floor_below(position, RADIUS);
-        if position.y <= floor && velocity.0.y <= 0.0 {
-            position.y = floor;
-            velocity.0.y = 0.0;
-        }
-        transform.translation = position;
+        let (centre, left) = ground.slide(&shape, centre, velocity.0, dt);
+        transform.translation = centre - Vec3::Y * RADIUS;
+        velocity.0 = left;
         if direction != Vec3::ZERO {
             transform.look_to(direction, Vec3::Y);
         }
@@ -271,11 +282,17 @@ fn flash(
 pub fn plugin(app: &mut App) {
     app.init_resource::<EnemyLooks>()
         .init_resource::<Run>()
+        .init_resource::<Waves>()
         .add_systems(OnEnter(GameState::Playing), start_run)
         .add_systems(
             Update,
             (
-                (spawn_waves, spread_out, hop_and_attack)
+                (
+                    toggle_waves,
+                    spawn_waves.run_if(|waves: Res<Waves>| waves.0),
+                    spread_out,
+                    hop_and_attack,
+                )
                     .chain()
                     .in_set(Step::Move),
                 (animate, flash).in_set(Step::Present),

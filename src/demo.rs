@@ -2,6 +2,8 @@
 //!
 //! `cargo run -- --demo shots` plays for a while, saves screenshots into `shots`, then dies
 //! on purpose, restarts and exits. Add `--swarm 250` to start with that many enemies.
+//!
+//! `cargo run -- --tour shots` skates a few set lines instead, with a screenshot of each.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -17,14 +19,16 @@ use bevy::{
 use crate::{
     GameState, Step,
     combat::{Blast, Health},
-    enemy::{self, Enemy, Run},
+    enemy::{self, Enemy, Run, Waves},
     items::{Inventory, Item, Pickup},
-    player::{Intent, Look, Player},
+    player::{Intent, Look, Player, Velocity},
+    skate::Skating,
 };
 
 #[derive(Resource, Default, Clone)]
 pub struct Options {
     demo: Option<PathBuf>,
+    tour: Option<PathBuf>,
     pub swarm: usize,
 }
 
@@ -34,6 +38,7 @@ impl Options {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--demo" => options.demo = args.next().map(PathBuf::from),
+                "--tour" => options.tour = args.next().map(PathBuf::from),
                 "--swarm" => {
                     options.swarm = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 }
@@ -44,8 +49,134 @@ impl Options {
     }
 }
 
-pub fn is_demo(options: Res<Options>) -> bool {
+fn is_demo(options: Res<Options>) -> bool {
     options.demo.is_some()
+}
+
+fn is_tour(options: Res<Options>) -> bool {
+    options.tour.is_some()
+}
+
+/// Whether something other than the keyboard and mouse is in control.
+pub fn is_scripted(options: Res<Options>) -> bool {
+    options.demo.is_some() || options.tour.is_some()
+}
+
+/// One line through the playground: where it starts, what is held, and when to look.
+struct Line {
+    name: &'static str,
+    position: Vec3,
+    velocity: Vec3,
+    /// Yaw and pitch.
+    look: Vec2,
+    movement: Vec2,
+    /// Jump is held between these times.
+    jump: (f32, f32),
+    screenshot: f32,
+}
+
+const LINE_TIME: f32 = 2.6;
+const TOUR: [Line; 6] = [
+    Line {
+        name: "1-overview",
+        position: Vec3::new(0.0, 0.1, 40.0),
+        velocity: Vec3::ZERO,
+        look: Vec2::new(0.0, -0.1),
+        movement: Vec2::ZERO,
+        jump: (0.0, 0.0),
+        screenshot: 2.0,
+    },
+    Line {
+        name: "2-kicker",
+        position: Vec3::new(0.0, 0.1, 24.0),
+        velocity: Vec3::new(0.0, 0.0, -12.0),
+        look: Vec2::new(0.0, -0.15),
+        movement: Vec2::Y,
+        jump: (1.2, 1.4),
+        screenshot: 1.5,
+    },
+    Line {
+        name: "3-wall-on-the-right",
+        position: Vec3::new(15.7, 1.0, 22.0),
+        velocity: Vec3::new(0.0, 5.0, -14.0),
+        look: Vec2::new(0.0, -0.1),
+        movement: Vec2::Y,
+        jump: (0.1, 1.15),
+        screenshot: 0.9,
+    },
+    Line {
+        name: "4-wall-on-the-left",
+        position: Vec3::new(18.3, 1.0, 22.0),
+        velocity: Vec3::new(0.0, 5.0, -14.0),
+        look: Vec2::new(-0.3, -0.1),
+        movement: Vec2::Y,
+        jump: (0.1, 1.15),
+        screenshot: 0.9,
+    },
+    Line {
+        name: "5-halfpipe",
+        position: Vec3::new(-26.0, 0.1, 20.0),
+        velocity: Vec3::new(14.0, 0.0, -4.0),
+        look: Vec2::new(0.2, -0.1),
+        movement: Vec2::ZERO,
+        jump: (0.0, 0.0),
+        screenshot: 0.75,
+    },
+    Line {
+        name: "6-bend",
+        position: Vec3::new(14.4, 1.0, -26.0),
+        velocity: Vec3::new(0.0, 6.0, -13.0),
+        look: Vec2::new(0.3, -0.05),
+        movement: Vec2::Y,
+        jump: (0.0, 2.6),
+        screenshot: 1.1,
+    },
+];
+
+fn tour(
+    mut commands: Commands,
+    time: Res<Time>,
+    options: Res<Options>,
+    player: Single<(&mut Transform, &mut Velocity, &mut Skating), With<Player>>,
+    mut look: ResMut<Look>,
+    mut intent: ResMut<Intent>,
+    mut exit: MessageWriter<AppExit>,
+    mut previous: Local<f32>,
+) {
+    // Give the shaders a moment to load first.
+    let now = time.elapsed_secs() - 2.0;
+    let reached = |at: f32| *previous < at && now >= at;
+    let index = (now / LINE_TIME).max(0.0) as usize;
+    let Some(line) = TOUR.get(index) else {
+        exit.write(AppExit::Success);
+        return;
+    };
+    let start = index as f32 * LINE_TIME;
+    let (mut transform, mut velocity, mut skating) = player.into_inner();
+    if reached(start) {
+        transform.translation = line.position;
+        velocity.0 = line.velocity;
+        *skating = Skating::default();
+        look.yaw = line.look.x;
+        look.pitch = line.look.y;
+    }
+    let passed = now - start;
+    intent.movement = line.movement;
+    intent.jump = passed > line.jump.0 && passed < line.jump.1;
+    if reached(start + line.screenshot) {
+        info!(
+            "{}: {:?} at {:.1}, {:.1} m/s",
+            line.name,
+            skating.surface,
+            transform.translation,
+            velocity.0.length()
+        );
+        let folder = options.tour.clone().unwrap_or_default();
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(folder.join(format!("{}.png", line.name))));
+    }
+    *previous = now;
 }
 
 /// Collect nearby items, otherwise circle and shoot the nearest enemy.
@@ -173,8 +304,9 @@ fn direct(
     *previous = now;
 }
 
-fn prepare(options: Res<Options>, mut window: Single<&mut Window>) {
-    if let Some(folder) = &options.demo {
+fn prepare(options: Res<Options>, mut waves: ResMut<Waves>, mut window: Single<&mut Window>) {
+    waves.0 = options.demo.is_some();
+    if let Some(folder) = options.demo.as_ref().or(options.tour.as_ref()) {
         if let Err(error) = std::fs::create_dir_all(folder) {
             warn!("Could not create {}: {error}", folder.display());
         }
@@ -185,11 +317,17 @@ fn prepare(options: Res<Options>, mut window: Single<&mut Window>) {
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(Options::from_args(std::env::args().skip(1)))
-        .add_systems(Startup, prepare.run_if(is_demo))
+        .add_systems(Startup, prepare.run_if(is_scripted))
         .add_systems(
             Update,
             (play.run_if(in_state(GameState::Playing)), direct)
                 .in_set(Step::Input)
                 .run_if(is_demo),
+        )
+        .add_systems(
+            Update,
+            tour.in_set(Step::Input)
+                .run_if(is_tour)
+                .run_if(in_state(GameState::Playing)),
         );
 }

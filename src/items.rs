@@ -8,6 +8,7 @@ use crate::{
     combat::EnemyKilled,
     hud::Toast,
     player::Player,
+    playground::START,
     rng::Rng,
     toon::{ToonMaterial, glowing},
 };
@@ -129,7 +130,7 @@ fn spawn_pickup(commands: &mut Commands, looks: &PickupLooks, item: Item, positi
 fn spawn_starting_items(mut commands: Commands, looks: Res<PickupLooks>) {
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let x = (index as f32 - 1.0) * 3.0;
-        spawn_pickup(&mut commands, &looks, item, Vec3::new(x, 0.0, 3.0));
+        spawn_pickup(&mut commands, &looks, item, START + Vec3::new(x, 0.0, -6.0));
     }
 }
 

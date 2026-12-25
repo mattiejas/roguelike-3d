@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+avian3d = { version = "0.8.0", default-features = false, features = ["parry-f32", "parallel", "3d", "collider-from-mesh"] }
 bevy = "0.20.1"
 
 # Keep our own code quick to compile, but optimise dependencies so the game runs well.
@@ -20,3 +21,8 @@ debug = false
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Bevy systems naturally take many parameters and long queries.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
