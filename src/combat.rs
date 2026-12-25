@@ -6,7 +6,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     GameState, Step,
-    enemy::Enemy,
+    enemy::{Enemy, Kind},
     flow::part_of_run,
     ground::Ground,
     items::Inventory,
@@ -86,6 +86,7 @@ pub struct PlayerHit {
 
 #[derive(Message)]
 pub struct EnemyKilled {
+    pub kind: Kind,
     /// Where on the floor the enemy died.
     pub floor: Vec3,
 }
@@ -258,6 +259,7 @@ fn damage_enemies(
         let died = health.current <= 0.0;
         let floor = transform.translation;
         let centre = enemy.centre(transform);
+        let kind = enemy.kind;
         if !died {
             commands
                 .entity(enemy.body)
@@ -322,6 +324,7 @@ fn damage_enemies(
                 kills.0 += 1;
             }
             killed.write(EnemyKilled {
+                kind,
                 floor: Vec3::new(floor.x, ground.floor_below(floor), floor.z),
             });
             commands.entity(hit.enemy).despawn();
@@ -644,6 +647,30 @@ mod tests {
         let health = |slime| world.get::<Health>(slime).unwrap().current;
         assert_eq!(health(one.2), 86.0, "their Item made it explode");
         assert_eq!(health(other.2), 100.0, "they have no such Item");
+    }
+
+    #[test]
+    fn a_kill_says_which_kind_of_enemy_died() {
+        let mut app = shooting_range();
+        app.add_message::<EnemyKilled>()
+            .insert_resource(Rng::new(1))
+            .add_systems(Update, damage_enemies);
+        let world = app.world_mut();
+        for (enemy, x) in [(Enemy::other(2.0), 0.0), (Enemy::dummy(), 9.0)] {
+            let weak = (Health::full(1.0), Transform::from_xyz(x, 0.0, 0.0));
+            let enemy = world.spawn((enemy, weak)).id();
+            world.write_message(Hit {
+                by: Entity::PLACEHOLDER,
+                enemy,
+                damage: SHOT_DAMAGE,
+                direct: true,
+            });
+        }
+        app.update();
+
+        let mut killed = app.world_mut().resource_mut::<Messages<EnemyKilled>>();
+        let kinds: Vec<Kind> = killed.drain().map(|kill| kill.kind).collect();
+        assert_eq!(kinds, [Kind::Other, Kind::Slime]);
     }
 
     #[test]

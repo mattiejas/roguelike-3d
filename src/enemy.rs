@@ -29,11 +29,21 @@ const ATTACK_RANGE: f32 = 1.9;
 const ATTACK_DAMAGE: f32 = 9.0;
 const MAX_ALIVE: usize = 250;
 
+/// The kinds of enemy there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Slime,
+    /// Stands in for the kinds to come.
+    #[cfg(test)]
+    Other,
+}
+
 /// What every enemy has, whatever kind it is. What it does comes from a component of its
 /// own kind next to this one, such as [`Slime`], which also keeps `target` and `winding_up`
 /// up to date.
 #[derive(Component)]
 pub struct Enemy {
+    pub kind: Kind,
     /// The child that flashes when it is hurt.
     pub body: Entity,
     /// Its size. Its middle is this high above its feet, and shots hit a ball this far around
@@ -46,6 +56,17 @@ pub struct Enemy {
 }
 
 impl Enemy {
+    /// One that isn't after anyone yet.
+    pub fn new(kind: Kind, body: Entity, radius: f32) -> Self {
+        Self {
+            kind,
+            body,
+            radius,
+            target: None,
+            winding_up: None,
+        }
+    }
+
     /// Its middle, for one standing here.
     pub fn centre(&self, feet: &Transform) -> Vec3 {
         feet.translation + Vec3::Y * self.radius
@@ -67,20 +88,12 @@ impl Enemy {
     /// Something to shoot at in tests, the size of a Slime, with no body to draw. Add a
     /// [`Slime`] for it to act like one.
     pub fn dummy() -> Self {
-        Self {
-            body: Entity::PLACEHOLDER,
-            radius: RADIUS,
-            target: None,
-            winding_up: None,
-        }
+        Self::new(Kind::Slime, Entity::PLACEHOLDER, RADIUS)
     }
 
     /// Something else to shoot at, of its own size.
     pub fn other(radius: f32) -> Self {
-        Self {
-            radius,
-            ..Self::dummy()
-        }
+        Self::new(Kind::Other, Entity::PLACEHOLDER, radius)
     }
 
     /// The same, about to strike.
@@ -268,12 +281,7 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
         .id();
     commands
         .spawn((
-            Enemy {
-                body,
-                radius: RADIUS,
-                target: None,
-                winding_up: None,
-            },
+            Enemy::new(Kind::Slime, body, RADIUS),
             Slime {
                 hop_in: rng.range(0.0, 0.5),
                 recovering: 0.0,

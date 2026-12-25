@@ -18,7 +18,7 @@ use crate::{
     GameState, Step,
     combat::{Arc as Lightning, Blast, EnemyKilled, Health, Hit, Shot},
     demo::is_scripted,
-    enemy::{Enemy, Slime},
+    enemy::{Enemy, Kind, Slime},
     items::{Inventory, Item},
     player::{Player, Velocity},
     rng::Rng,
@@ -182,7 +182,10 @@ fn hear_fight(
         heard.note(Sound::Spark, spark.to, 1.0);
     }
     for kill in killed.read() {
-        heard.note(Sound::SlimePop, kill.floor, 1.0);
+        // Another kind gets a sound of its own here, or none.
+        if kill.kind == Kind::Slime {
+            heard.note(Sound::SlimePop, kill.floor, 1.0);
+        }
     }
 }
 
@@ -489,5 +492,14 @@ mod tests {
         let mut other = listener.app.world_mut().entity_mut(other);
         other.insert(Slime::default());
         assert_eq!(listener.hear(), [Sound::SlimeHop, Sound::SlimeSwell]);
+
+        let mut dies = |kind: Kind| {
+            let floor = Vec3::ZERO;
+            let kill = EnemyKilled { kind, floor };
+            listener.app.world_mut().write_message(kill);
+            listener.hear()
+        };
+        assert_eq!(dies(Kind::Other), []);
+        assert_eq!(dies(Kind::Slime), [Sound::SlimePop]);
     }
 }
