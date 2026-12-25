@@ -1,0 +1,48 @@
+name: Build
+
+# macOS minutes are expensive on private repositories, so skip changes that can't
+# affect the game and stop builds that a newer push has replaced.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            binary: roguelike-3d.exe
+          - os: macos-latest
+            name: macos
+            binary: roguelike-3d
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      # One optimised build for both the tests and the download, to save minutes.
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roguelike-3d-${{ matrix.name }}
+          path: target/release/${{ matrix.binary }}
+          retention-days: 7
