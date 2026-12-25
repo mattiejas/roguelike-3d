@@ -74,5 +74,6 @@ and `%APPDATA%` on Windows.
 Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by
 themselves within half a minute.
 
-GitHub builds and tests every push on macOS and Windows. Each build's game can be downloaded
-from its page under Actions for a week.
+GitHub builds and tests `main` on macOS and Windows after each merge. Pull requests don't start a
+build; run one for a branch with `gh workflow run build.yml --ref <branch>`. Each build's
+game can be downloaded from its page under Actions for a week.
