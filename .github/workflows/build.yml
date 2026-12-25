@@ -1,12 +1,10 @@
 name: Build
 
-# macOS minutes are expensive on private repositories, so skip changes that can't
-# affect the game and stop builds that a newer push has replaced.
+# A build takes long, so pull requests don't start one. To check a branch before merging, use
+# "Run workflow" on the Actions page, or: gh workflow run build.yml --ref <branch>
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
-  pull_request:
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 

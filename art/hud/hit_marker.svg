@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="-36 -36 72 72">
+  <defs><path id="wedge" d="M0-15.500L5-35 0-43.500-5-35z"/></defs>
+  <g fill="#FFF7E6" stroke="#120D1F" stroke-width="6" stroke-linejoin="round" paint-order="stroke">
+    <use href="#wedge" transform="rotate(45)"/><use href="#wedge" transform="rotate(135)"/><use href="#wedge" transform="rotate(225)"/><use href="#wedge" transform="rotate(315)"/>
+  </g>
+</svg>

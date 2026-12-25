@@ -7,6 +7,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use crate::{
     GameState, Step,
     enemy::{self, Enemy, Run},
+    flow::part_of_run,
     ground::Ground,
     items::Inventory,
     player::{Intent, Look, Player},
@@ -50,11 +51,11 @@ struct Shot {
 pub struct Flash(pub f32);
 
 #[derive(Message)]
-struct Hit {
+pub struct Hit {
     enemy: Entity,
     damage: f32,
     /// Only direct hits can set off sparks, so sparks can't loop forever.
-    direct: bool,
+    pub direct: bool,
 }
 
 #[derive(Message)]
@@ -71,6 +72,7 @@ struct Arc {
     from: Vec3,
     to: Vec3,
     life: f32,
+    points: Vec<Vec3>,
 }
 
 #[derive(Component)]
@@ -153,7 +155,7 @@ fn shoot(
             velocity: (target - muzzle).normalize_or(forward) * SHOT_SPEED,
             life: 2.0,
         },
-        DespawnOnExit(GameState::Dead),
+        part_of_run(),
         NotShadowCaster,
         Mesh3d(effects.ball.clone()),
         MeshMaterial3d(effects.shot.clone()),
@@ -247,11 +249,15 @@ fn damage_enemies(
         let sparks = inventory.spark_targets();
         if hit.direct && sparks > 0 && rng.chance(SPARK_CHANCE) {
             for (other, at) in nearby(SPARK_RANGE).into_iter().take(sparks) {
-                commands.spawn(Arc {
-                    from: centre,
-                    to: at,
-                    life: 0.14,
-                });
+                commands.spawn((
+                    part_of_run(),
+                    Arc {
+                        from: centre,
+                        to: at,
+                        life: 0.14,
+                        points: Vec::new(),
+                    },
+                ));
                 queue.push_back(Hit {
                     enemy: other,
                     damage: hit.damage * SPARK_DAMAGE,
@@ -274,6 +280,7 @@ fn damage_enemies(
                         radius: explosion.radius,
                         age: 0.0,
                     },
+                    part_of_run(),
                     NotShadowCaster,
                     Mesh3d(effects.ball.clone()),
                     MeshMaterial3d(effects.blast.clone()),
@@ -324,14 +331,18 @@ fn show_effects(
 ) {
     let dt = time.delta_secs();
     for (entity, mut arc) in &mut arcs {
-        // Redrawn with fresh jitter every frame, which makes it crackle.
-        let points = (0..=8).map(|index| {
-            let along = index as f32 / 8.0;
-            let wobble = 0.45 * (along * std::f32::consts::PI).sin();
-            let mut jitter = || rng.range(-wobble, wobble);
-            arc.from.lerp(arc.to, along) + Vec3::new(jitter(), jitter(), jitter())
-        });
-        gizmos.linestrip(points, Color::srgb(0.75, 0.93, 1.0));
+        // Fresh jitter every frame makes it crackle, except while the time stands still.
+        if dt > 0.0 || arc.points.is_empty() {
+            arc.points = (0..=8)
+                .map(|index| {
+                    let along = index as f32 / 8.0;
+                    let wobble = 0.45 * (along * std::f32::consts::PI).sin();
+                    let mut jitter = || rng.range(-wobble, wobble);
+                    arc.from.lerp(arc.to, along) + Vec3::new(jitter(), jitter(), jitter())
+                })
+                .collect();
+        }
+        gizmos.linestrip(arc.points.iter().copied(), Color::srgb(0.75, 0.93, 1.0));
         arc.life -= dt;
         if arc.life <= 0.0 {
             commands.entity(entity).despawn();
@@ -363,10 +374,9 @@ pub fn plugin(app: &mut App) {
             (
                 (fly, shoot).chain().in_set(Step::Attack),
                 (damage_enemies, damage_player).in_set(Step::Damage),
-            )
-                .run_if(in_state(GameState::Playing)),
-        )
-        .add_systems(Update, show_effects.in_set(Step::Present));
+                show_effects.in_set(Step::Present),
+            ),
+        );
 }
 
 #[cfg(test)]

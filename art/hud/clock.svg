@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="94" height="96" viewBox="0 0 47 48">
+  <defs><clipPath id="in"><circle cx="22" cy="27.500" r="15.500"/></clipPath></defs>
+  <g stroke="#120D1F" stroke-linejoin="round" stroke-linecap="round">
+    <path fill="#FFF7E6" stroke-width="3.200" d="M36 9.500l5.800 5.600-3.600 3.800-5.800-5.600z"/>
+    <path stroke-width="6" d="M22 6v6"/>
+    <path fill="#EE3B34" stroke-width="3.200" d="M15.500 3h13l-1 5.500h-11z"/>
+    <circle cx="22.300" cy="28.300" r="16.300" stroke-width="4" fill="#120D1F"/>
+  </g>
+  <g clip-path="url(#in)">
+    <path fill="#FFCB2E" d="M0 0h47v48H0z"/>
+    <path fill="#F08A24" d="M36 12Q40 36 6 38V48H47V12z"/>
+  </g>
+  <path fill="#F2478C" d="M22 27.500V15.500A12 12 0 0 1 33 32.200z"/>
+  <g fill="none" stroke="#120D1F" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="22" cy="27.500" r="15.500" stroke-width="3"/>
+    <path stroke-width="2.200" d="M11.300 27.500h.6M22 38.200v-.6"/>
+    <path stroke-width="4" d="M22 18v9.500l7.500 3.300"/>
+  </g>
+  <path fill="none" stroke="#FFF7E6" stroke-width="3" stroke-linecap="round" d="M11.500 21.500Q13 17.500 16.500 15.800"/>
+</svg>

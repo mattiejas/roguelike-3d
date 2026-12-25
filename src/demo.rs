@@ -4,6 +4,8 @@
 //! on purpose, restarts and exits. Add `--swarm 250` to start with that many enemies.
 //!
 //! `cargo run -- --tour shots` skates a few set lines instead, with a screenshot of each.
+//!
+//! `cargo run -- --ui shots` goes through the screens, see `ui_tour.rs`.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -20,6 +22,7 @@ use crate::{
     GameState, Step,
     combat::{Blast, Health},
     enemy::{self, Enemy, Run, Waves},
+    flow::{Flow, Go},
     items::{Inventory, Item, Pickup},
     player::{Intent, Look, Player, Velocity},
     skate::Skating,
@@ -29,16 +32,18 @@ use crate::{
 pub struct Options {
     demo: Option<PathBuf>,
     tour: Option<PathBuf>,
+    pub ui: Option<PathBuf>,
     pub swarm: usize,
 }
 
 impl Options {
-    fn from_args(mut args: impl Iterator<Item = String>) -> Self {
+    pub fn from_args(mut args: impl Iterator<Item = String>) -> Self {
         let mut options = Self::default();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--demo" => options.demo = args.next().map(PathBuf::from),
                 "--tour" => options.tour = args.next().map(PathBuf::from),
+                "--ui" => options.ui = args.next().map(PathBuf::from),
                 "--swarm" => {
                     options.swarm = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 }
@@ -46,6 +51,18 @@ impl Options {
             }
         }
         options
+    }
+
+    /// Where a scripted mode saves its screenshots.
+    fn folder(&self) -> Option<&PathBuf> {
+        self.demo
+            .as_ref()
+            .or(self.tour.as_ref())
+            .or(self.ui.as_ref())
+    }
+
+    pub fn scripted(&self) -> bool {
+        self.folder().is_some()
     }
 }
 
@@ -59,7 +76,7 @@ fn is_tour(options: Res<Options>) -> bool {
 
 /// Whether something other than the keyboard and mouse is in control.
 pub fn is_scripted(options: Res<Options>) -> bool {
-    options.demo.is_some() || options.tour.is_some()
+    options.scripted()
 }
 
 /// One line through the playground: where it starts, what is held, and when to look.
@@ -240,8 +257,7 @@ fn direct(
     enemies: Query<(), With<Enemy>>,
     blasts: Query<(), With<Blast>>,
     mut player: Query<(&mut Health, &mut Inventory), With<Player>>,
-    mut next: ResMut<NextState<GameState>>,
-    mut exit: MessageWriter<AppExit>,
+    mut flow: Flow,
     mut previous: Local<f32>,
     mut frames: Local<(u32, f32)>,
     mut lowest_health: Local<Option<f32>>,
@@ -296,17 +312,17 @@ fn direct(
         }
     }
     if reached(RESTART_AT) {
-        next.set(GameState::Playing);
+        flow.go(Go::Play);
     }
     if reached(EXIT_AT) {
-        exit.write(AppExit::Success);
+        flow.go(Go::Quit);
     }
     *previous = now;
 }
 
 fn prepare(options: Res<Options>, mut waves: ResMut<Waves>, mut window: Single<&mut Window>) {
     waves.0 = options.demo.is_some();
-    if let Some(folder) = options.demo.as_ref().or(options.tour.as_ref()) {
+    if let Some(folder) = options.folder() {
         if let Err(error) = std::fs::create_dir_all(folder) {
             warn!("Could not create {}: {error}", folder.display());
         }
@@ -315,9 +331,14 @@ fn prepare(options: Res<Options>, mut waves: ResMut<Waves>, mut window: Single<&
     }
 }
 
+/// Goes after the flow plugin, which starts on the title.
 pub fn plugin(app: &mut App) {
-    app.insert_resource(Options::from_args(std::env::args().skip(1)))
-        .add_systems(Startup, prepare.run_if(is_scripted))
+    let options = app.world().resource::<Options>();
+    if options.demo.is_some() || options.tour.is_some() {
+        // These modes are about playing, so the title never even opens.
+        app.insert_state(GameState::Playing);
+    }
+    app.add_systems(Startup, prepare.run_if(is_scripted))
         .add_systems(
             Update,
             (play.run_if(in_state(GameState::Playing)), direct)
@@ -330,4 +351,39 @@ pub fn plugin(app: &mut App) {
                 .run_if(is_tour)
                 .run_if(in_state(GameState::Playing)),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::state::app::StatesPlugin;
+
+    use super::*;
+    use crate::flow;
+
+    #[test]
+    fn only_the_scripted_modes_about_playing_skip_the_title() {
+        let starts = |args: &[&str]| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin))
+                .insert_resource(Options::from_args(args.iter().map(|arg| arg.to_string())))
+                .init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<ButtonInput<MouseButton>>()
+                .init_resource::<Waves>()
+                .add_message::<bevy::window::WindowFocused>()
+                .add_plugins((flow::plugin, plugin));
+            app.world_mut().run_schedule(StateTransition);
+            let changes = app
+                .world()
+                .resource::<Messages<StateTransitionEvent<GameState>>>();
+            let mut cursor = changes.get_cursor();
+            cursor
+                .read(changes)
+                .map(|change| change.entered)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(starts(&[]), [Some(GameState::Title)]);
+        assert_eq!(starts(&["--ui", "x"]), [Some(GameState::Title)]);
+        assert_eq!(starts(&["--tour", "x"]), [Some(GameState::Playing)]);
+        assert_eq!(starts(&["--demo", "x"]), [Some(GameState::Playing)]);
+    }
 }

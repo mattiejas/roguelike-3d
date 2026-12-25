@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="104" height="86" viewBox="0 0 52 43">
+  <defs>
+    <path id="slime" d="M6.500 33.500C2.500 32 3 26.500 7.500 26.500 8 13 15 6 26 6S44 13 44.500 26.500C49 26.500 49.500 32 45.500 33.500 43.500 34.500 41.500 33.500 40.500 33 40.500 38 35 39 33 35 31 39.500 24.500 40 22.500 35.500 20 39 14 38.500 12.500 33.500 10.500 34.500 8.500 34.500 6.500 33.500z"/>
+    <clipPath id="in"><use href="#slime"/></clipPath>
+  </defs>
+  <use href="#slime" y=".6" fill="#120D1F" stroke="#120D1F" stroke-width="5" stroke-linejoin="round"/>
+  <g fill="#7B47C4" stroke="#120D1F" stroke-width="2.400"><circle cx="5.500" cy="8" r="2.500"/><circle cx="46.500" cy="6" r="3"/></g>
+  <g clip-path="url(#in)">
+    <path fill="#8E58DA" d="M0 0h52v43H0z"/>
+    <path fill="#4F2F95" d="M0 27Q26 36 52 24V43H0z"/>
+    <path fill="#CFAEF5" d="M11.500 18Q14 10.500 22 9 16.500 12.500 15 18z"/>
+  </g>
+  <use href="#slime" fill="none" stroke="#120D1F" stroke-width="2.600" stroke-linejoin="round"/>
+  <g fill="none" stroke="#120D1F" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke-width="3.800" d="M15 15l7.500 7.500M22.500 15L15 22.500M29.500 15l7.500 7.500M37 15l-7.500 7.500"/>
+    <path stroke-width="2.400" fill="#F2478C" d="M26 28.500h7.500v4.500a3.700 3.700 0 0 1-7.500 0z"/>
+    <path stroke-width="2.600" d="M19.500 28.500H35"/>
+  </g>
+</svg>

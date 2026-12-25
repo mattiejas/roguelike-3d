@@ -1,0 +1,15 @@
+<!doctype html><meta charset="utf-8"><title>One image from title.js, named after the #, at 2x</title>
+<body><script src="pen.js"></script><script src="characters.js"></script><script src="title.js"></script><script>
+// Shows the image and leaves it on the page as base64 for export.sh. It goes through a canvas because screenshots
+// of small windows now and then miss their bottom strip. An SVG used as an image can't load files, so the font goes inside it.
+(async()=>{
+ const[draw,x,y,w,h]=IMAGES[location.hash.slice(1)];
+ const font=await new Promise(done=>{const r=new XMLHttpRequest;r.open('GET','../../assets/fonts/Knewave-Regular.ttf');r.responseType='blob';
+  r.onload=()=>{const f=new FileReader;f.onload=()=>done(f.result);f.readAsDataURL(r.response)};r.send()});
+ const image=new Image;
+ image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w*2}" height="${h*2}" viewBox="${x} ${y} ${w} ${h}"><style>@font-face{font-family:Knewave;src:url(${font})}</style>${draw()}</svg>`);
+ await image.decode();await new Promise(r=>setTimeout(r,200));
+ const canvas=document.createElement('canvas');canvas.width=w*2;canvas.height=h*2;canvas.getContext('2d').drawImage(image,0,0);
+ document.body.innerHTML='';document.body.append(canvas);
+ document.body.insertAdjacentHTML('beforeend',`<pre hidden>PNG ${canvas.toDataURL('image/png').split(',')[1]}\n</pre>`)})()
+</script>

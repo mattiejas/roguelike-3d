@@ -7,10 +7,12 @@ use crate::{
     GameState, Step,
     combat::{Flash, Health, PlayerHit},
     demo::Options,
+    flow::part_of_run,
     ground::Ground,
     player::{Player, Velocity},
     playground::HALF_SIZE,
     rng::Rng,
+    theme::{GREEN, HOT, ORANGE, YELLOW},
     toon::{ToonMaterial, toon},
 };
 
@@ -29,6 +31,16 @@ pub struct Enemy {
     pub body: Entity,
     hop_in: f32,
     state: Attack,
+}
+
+impl Enemy {
+    /// Seconds until it strikes, if it is winding up.
+    pub fn strikes_in(&self) -> Option<f32> {
+        match self.state {
+            Attack::WindingUp(left) => Some(left),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -79,6 +91,61 @@ pub struct Run {
     pub seconds: f32,
     pub kills: u32,
     next_wave: f32,
+}
+
+impl Run {
+    pub fn difficulty(&self) -> Difficulty {
+        let reached = |difficulty: &Difficulty| self.seconds >= 60.0 * difficulty.starts_at();
+        let hardest = Difficulty::ALL.into_iter().rfind(reached);
+        hardest.unwrap_or(Difficulty::EasySkate)
+    }
+}
+
+/// What to call a stretch of a Run. Slimes get tougher and more numerous all the time, see
+/// [`spawn_waves`]. These only put a name to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Difficulty {
+    EasySkate,
+    RoughSkate,
+    DerbyRules,
+    Wipeout,
+}
+
+impl Difficulty {
+    pub const ALL: [Difficulty; 4] = [
+        Difficulty::EasySkate,
+        Difficulty::RoughSkate,
+        Difficulty::DerbyRules,
+        Difficulty::Wipeout,
+    ];
+
+    /// In minutes.
+    fn starts_at(self) -> f32 {
+        match self {
+            Difficulty::EasySkate => 0.0,
+            Difficulty::RoughSkate => 3.0,
+            Difficulty::DerbyRules => 8.0,
+            Difficulty::Wipeout => 15.0,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Difficulty::EasySkate => "Easy Skate",
+            Difficulty::RoughSkate => "Rough Skate",
+            Difficulty::DerbyRules => "Derby Rules",
+            Difficulty::Wipeout => "Wipeout",
+        }
+    }
+
+    pub fn color(self) -> Color {
+        match self {
+            Difficulty::EasySkate => GREEN,
+            Difficulty::RoughSkate => YELLOW,
+            Difficulty::DerbyRules => ORANGE,
+            Difficulty::Wipeout => HOT,
+        }
+    }
 }
 
 fn start_run(mut run: ResMut<Run>) {
@@ -139,7 +206,7 @@ fn spawn_waves(
     }
 }
 
-fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f32, rng: &mut Rng) {
+pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f32, rng: &mut Rng) {
     let eye = |x: f32| {
         (
             Mesh3d(looks.eye.clone()),
@@ -162,7 +229,7 @@ fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f32, r
                 hop_in: rng.range(0.0, 0.5),
                 state: Attack::Ready,
             },
-            DespawnOnExit(GameState::Dead),
+            part_of_run(),
             Velocity::default(),
             Health::full(health),
             Transform::from_translation(spot + Vec3::Y * 5.0),
@@ -295,8 +362,31 @@ pub fn plugin(app: &mut App) {
                 )
                     .chain()
                     .in_set(Step::Move),
-                (animate, flash).in_set(Step::Present),
-            )
-                .run_if(in_state(GameState::Playing)),
+                (animate, flash)
+                    .in_set(Step::Present)
+                    .run_if(in_state(GameState::Playing)),
+            ),
         );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_difficulty_gets_its_name_from_the_run_time() {
+        let at = |seconds: f32| {
+            let run = Run {
+                seconds,
+                ..default()
+            };
+            run.difficulty().name()
+        };
+        assert_eq!(at(0.0), "Easy Skate");
+        assert_eq!(at(179.9), "Easy Skate");
+        assert_eq!(at(180.0), "Rough Skate");
+        assert_eq!(at(480.0), "Derby Rules");
+        assert_eq!(at(900.0), "Wipeout");
+        assert_eq!(at(9000.0), "Wipeout");
+    }
 }
