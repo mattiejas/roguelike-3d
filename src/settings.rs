@@ -26,6 +26,10 @@ pub enum Setting {
     /// In percent.
     HudSize,
     Fullscreen,
+    /// In percent.
+    Volume,
+    /// Off is muted, without forgetting the volume.
+    Sound,
 }
 
 pub enum Control {
@@ -34,13 +38,15 @@ pub enum Control {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 6] = [
+    pub const ALL: [Setting; 8] = [
         Setting::MouseSensitivity,
         Setting::InvertLook,
         Setting::FieldOfView,
         Setting::SpeedLines,
         Setting::HudSize,
         Setting::Fullscreen,
+        Setting::Volume,
+        Setting::Sound,
     ];
 
     pub fn label(self) -> &'static str {
@@ -51,6 +57,8 @@ impl Setting {
             Setting::SpeedLines => "Speed lines",
             Setting::HudSize => "HUD size",
             Setting::Fullscreen => "Fullscreen",
+            Setting::Volume => "Volume",
+            Setting::Sound => "Sound",
         }
     }
 
@@ -60,7 +68,10 @@ impl Setting {
             Setting::MouseSensitivity => slider(0.2, 2.0, 0.1),
             Setting::FieldOfView => slider(50.0, 80.0, 1.0),
             Setting::HudSize => slider(80.0, 130.0, 5.0),
-            Setting::InvertLook | Setting::SpeedLines | Setting::Fullscreen => Control::Switch,
+            Setting::Volume => slider(0.0, 100.0, 5.0),
+            Setting::InvertLook | Setting::SpeedLines | Setting::Fullscreen | Setting::Sound => {
+                Control::Switch
+            }
         }
     }
 
@@ -80,6 +91,8 @@ impl Setting {
             Setting::SpeedLines => "speed_lines",
             Setting::HudSize => "hud_size",
             Setting::Fullscreen => "fullscreen",
+            Setting::Volume => "volume",
+            Setting::Sound => "sound",
         }
     }
 }
@@ -97,7 +110,8 @@ impl Default for Settings {
                 Setting::MouseSensitivity => 1.0,
                 Setting::FieldOfView => 60.0,
                 Setting::HudSize => 100.0,
-                Setting::SpeedLines => 1.0,
+                Setting::Volume => 80.0,
+                Setting::SpeedLines | Setting::Sound => 1.0,
                 Setting::InvertLook | Setting::Fullscreen => 0.0,
             }),
         }
@@ -153,7 +167,7 @@ impl Settings {
         match setting {
             Setting::MouseSensitivity => format!("{value:.1}"),
             Setting::FieldOfView => format!("{value:.0}°"),
-            Setting::HudSize => format!("{value:.0}%"),
+            Setting::HudSize | Setting::Volume => format!("{value:.0}%"),
             _ if self.is_on(setting) => "On".into(),
             _ => "Off".into(),
         }
@@ -256,6 +270,8 @@ mod tests {
         settings.set(Setting::MouseSensitivity, 1.7);
         settings.set(Setting::HudSize, 115.0);
         settings.nudge(Setting::InvertLook, 1.0);
+        settings.set(Setting::Volume, 35.0);
+        settings.nudge(Setting::Sound, -1.0);
         for _ in 0..2 {
             settings.save(&path).unwrap();
             assert_eq!(Settings::load(&path), settings);
