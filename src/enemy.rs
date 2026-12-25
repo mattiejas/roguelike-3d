@@ -90,6 +90,11 @@ impl Enemy {
     }
 }
 
+/// The colour an enemy's body goes back to after the flash of being hurt. Whoever spawns
+/// an enemy puts this on its body.
+#[derive(Component)]
+struct Skin(Handle<ToonMaterial>);
+
 /// What only a Slime does: hopping, and swelling up before it strikes.
 #[derive(Component, Default)]
 pub struct Slime {
@@ -256,6 +261,7 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
         .spawn((
             Mesh3d(looks.body.clone()),
             MeshMaterial3d(looks.skin.clone()),
+            Skin(looks.skin.clone()),
             Transform::from_xyz(0.0, RADIUS, 0.0),
             children![eye(-0.24), eye(0.24)],
         ))
@@ -397,13 +403,12 @@ fn animate(
 fn flash(
     mut commands: Commands,
     time: Res<Time>,
-    looks: Res<EnemyLooks>,
-    mut flashing: Query<(Entity, &mut Flash, &mut MeshMaterial3d<ToonMaterial>)>,
+    mut flashing: Query<(Entity, &mut Flash, &mut MeshMaterial3d<ToonMaterial>, &Skin)>,
 ) {
-    for (entity, mut flash, mut material) in &mut flashing {
+    for (entity, mut flash, mut material, skin) in &mut flashing {
         flash.0 -= time.delta_secs();
         if flash.0 <= 0.0 {
-            material.0 = looks.skin.clone();
+            material.0 = skin.0.clone();
             commands.entity(entity).remove::<Flash>();
         }
     }
@@ -434,6 +439,8 @@ pub fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
     use crate::ground::testing;
 
@@ -533,6 +540,46 @@ mod tests {
         };
         assert_eq!(after_four_seconds(true), (true, true, true));
         assert_eq!(after_four_seconds(false), (false, false, false));
+    }
+
+    #[test]
+    fn after_a_flash_a_body_gets_its_own_colour_back() {
+        let mut app = testing::app(60.0, []);
+        app.init_asset::<ToonMaterial>()
+            .init_resource::<EnemyLooks>()
+            .insert_resource(Rng::new(1))
+            .add_systems(Update, flash);
+        let world = app.world_mut();
+        let mut materials = world.resource_mut::<Assets<ToonMaterial>>();
+        let [white, red] = [Color::WHITE, HOT].map(|colour| materials.add(toon(colour)));
+
+        // A Slime as the game makes it, and the body of something red.
+        let spawn_slime = |mut commands: Commands, looks: Res<EnemyLooks>, mut rng: ResMut<Rng>| {
+            spawn(&mut commands, &looks, Vec3::ZERO, 10.0, &mut rng);
+            looks.skin.clone()
+        };
+        let purple = world.run_system_once(spawn_slime).unwrap();
+        let slime = world.query::<&Enemy>().single(world).unwrap().body;
+        let other = world.spawn((MeshMaterial3d(red.clone()), Skin(red.clone())));
+        let other = other.id();
+        assert!(purple != red && purple != white);
+
+        let colour = |app: &App, body: Entity| {
+            let material = app.world().get::<MeshMaterial3d<ToonMaterial>>(body);
+            material.unwrap().0.clone()
+        };
+        for body in [slime, other] {
+            let hurt = (Flash(0.07), MeshMaterial3d(white.clone()));
+            app.world_mut().entity_mut(body).insert(hurt);
+        }
+        app.update();
+        assert_eq!(
+            [colour(&app, slime), colour(&app, other)],
+            [white.clone(), white]
+        );
+        (0..6).for_each(|_| app.update());
+        assert_eq!([colour(&app, slime), colour(&app, other)], [purple, red]);
+        assert!(app.world().get::<Flash>(other).is_none());
     }
 
     #[test]
