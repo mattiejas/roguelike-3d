@@ -18,7 +18,7 @@ use crate::{
     GameState, Step,
     combat::{Arc as Lightning, Blast, EnemyKilled, Health, Hit, Shot},
     demo::is_scripted,
-    enemy::{Enemy, RADIUS},
+    enemy::Enemy,
     items::{Inventory, Item},
     player::{Player, Velocity},
     rng::Rng,
@@ -152,15 +152,15 @@ fn hear_players(
     }
 }
 
-/// Listens before the damage is done, because a Slime that dies from it is gone afterwards.
+/// Listens before the damage is done, because an enemy that dies from it is gone afterwards.
 fn hear_hits(
     mut heard: ResMut<Heard>,
     mut hits: MessageReader<Hit>,
-    slimes: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Transform, &Enemy)>,
 ) {
     for hit in hits.read() {
-        if let Ok(slime) = slimes.get(hit.enemy) {
-            heard.note(Sound::Hit, slime.translation + Vec3::Y * RADIUS, 1.0);
+        if let Ok((at, enemy)) = enemies.get(hit.enemy) {
+            heard.note(Sound::Hit, enemy.centre(at), 1.0);
         }
     }
 }

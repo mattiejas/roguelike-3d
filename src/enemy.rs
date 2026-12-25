@@ -17,6 +17,7 @@ use crate::{
     toon::{ToonMaterial, toon},
 };
 
+/// A Slime's size.
 pub const RADIUS: f32 = 0.7;
 const SPEED: f32 = 5.2;
 const GRAVITY: f32 = 26.0;
@@ -30,6 +31,9 @@ const MAX_ALIVE: usize = 250;
 pub struct Enemy {
     /// The child that squashes, stretches and flashes.
     pub body: Entity,
+    /// Its size. Its middle is this high above its feet, and shots hit a ball this far around
+    /// it.
+    pub radius: f32,
     hop_in: f32,
     state: Attack,
     /// The player it is after.
@@ -37,6 +41,11 @@ pub struct Enemy {
 }
 
 impl Enemy {
+    /// Its middle, for one standing here.
+    pub fn centre(&self, feet: &Transform) -> Vec3 {
+        feet.translation + Vec3::Y * self.radius
+    }
+
     /// Seconds until it strikes at this player, if it is winding up for them.
     pub fn strikes_in(&self, player: Entity) -> Option<f32> {
         match self.state {
@@ -57,9 +66,18 @@ impl Enemy {
     pub fn dummy() -> Self {
         Self {
             body: Entity::PLACEHOLDER,
+            radius: RADIUS,
             hop_in: 0.0,
             state: Attack::Ready,
             target: None,
+        }
+    }
+
+    /// Something else to shoot at, of its own size.
+    pub fn other(radius: f32) -> Self {
+        Self {
+            radius,
+            ..Self::dummy()
         }
     }
 }
@@ -237,6 +255,7 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
         .spawn((
             Enemy {
                 body,
+                radius: RADIUS,
                 hop_in: rng.range(0.0, 0.5),
                 state: Attack::Ready,
                 target: None,
@@ -250,14 +269,14 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
         .add_child(body);
 }
 
-/// Checks every pair. That is fine for a few hundred slimes; use a grid beyond that.
-fn spread_out(time: Res<Time>, mut enemies: Query<&mut Transform, With<Enemy>>) {
+/// Checks every pair. That is fine for a few hundred enemies; use a grid beyond that.
+fn spread_out(time: Res<Time>, mut enemies: Query<(&mut Transform, &Enemy)>) {
     let push = 1.0 - (-12.0 * time.delta_secs()).exp();
     let mut pairs = enemies.iter_combinations_mut();
-    while let Some([mut a, mut b]) = pairs.fetch_next() {
+    while let Some([(mut a, one), (mut b, other)]) = pairs.fetch_next() {
         let offset = a.translation - b.translation;
         let distance = offset.length();
-        let overlap = RADIUS * 2.0 - distance;
+        let overlap = one.radius + other.radius - distance;
         if overlap > 0.0 {
             let flat = Vec3::new(offset.x, 0.0, offset.z);
             let nudge = flat.try_normalize().unwrap_or(Vec3::X) * overlap * 0.5 * push;
@@ -420,6 +439,26 @@ mod tests {
         assert_eq!(at(480.0), "Derby Rules");
         assert_eq!(at(900.0), "Wipeout");
         assert_eq!(at(9000.0), "Wipeout");
+    }
+
+    #[test]
+    fn enemies_make_room_by_their_own_size() {
+        let apart_after_a_second = |radius: f32| {
+            let mut app = testing::app(60.0, []);
+            app.add_systems(Update, spread_out);
+            let [left, right] = [-1.0, 1.0].map(|x| {
+                let place = Transform::from_xyz(x, 0.0, 0.0);
+                app.world_mut().spawn((Enemy::other(radius), place)).id()
+            });
+            (0..60).for_each(|_| app.update());
+            let x = |enemy| app.world().get::<Transform>(enemy).unwrap().translation.x;
+            x(right) - x(left)
+        };
+        assert_eq!(apart_after_a_second(RADIUS), 2.0, "room enough for Slimes");
+        assert!(
+            apart_after_a_second(1.5) > 2.9,
+            "but not for anything larger"
+        );
     }
 
     /// A Slime at the origin on a floor, with a player at each of these places.
