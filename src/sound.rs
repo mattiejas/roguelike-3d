@@ -18,7 +18,7 @@ use crate::{
     GameState, Step,
     combat::{Arc as Lightning, Blast, EnemyKilled, Health, Hit, Shot},
     demo::is_scripted,
-    enemy::Enemy,
+    enemy::{Enemy, Slime},
     items::{Inventory, Item},
     player::{Player, Velocity},
     rng::Rng,
@@ -190,7 +190,7 @@ fn hear_slimes(
     mut heard: ResMut<Heard>,
     // Which Slimes were going up, and which were swelling.
     mut before: Local<HashMap<Entity, (bool, bool)>>,
-    slimes: Query<(Entity, &Transform, &Velocity, &Enemy)>,
+    slimes: Query<(Entity, &Transform, &Velocity, &Enemy), With<Slime>>,
 ) {
     before.retain(|&slime, _| slimes.contains(slime));
     for (slime, place, velocity, enemy) in &slimes {
@@ -465,7 +465,8 @@ mod tests {
     #[test]
     fn a_slime_is_heard_once_per_hop() {
         let mut listener = Listener::new();
-        let slime = (Enemy::dummy(), Transform::default(), Velocity::default());
+        let slime = (Enemy::dummy(), Slime::default());
+        let slime = (slime, Transform::default(), Velocity::default());
         let slime = listener.app.world_mut().spawn(slime).id();
         assert_eq!(listener.hear(), []);
         for _ in 0..2 {
@@ -475,5 +476,18 @@ mod tests {
                 assert_eq!(listener.hear(), sounds);
             }
         }
+    }
+
+    #[test]
+    fn only_slimes_sound_like_slimes() {
+        let mut listener = Listener::new();
+        // Something else that goes up and is about to strike, as a Slime does.
+        let other = Enemy::other(2.0).winding_up(0.3);
+        let other = (other, Transform::default(), Velocity(Vec3::Y * 8.0));
+        let other = listener.app.world_mut().spawn(other).id();
+        assert_eq!(listener.hear(), []);
+        let mut other = listener.app.world_mut().entity_mut(other);
+        other.insert(Slime::default());
+        assert_eq!(listener.hear(), [Sound::SlimeHop, Sound::SlimeSwell]);
     }
 }

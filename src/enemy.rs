@@ -1,5 +1,5 @@
-//! Slimes: they hop towards the nearest player, wind up, and lunge. Spawns and health ramp with
-//! time.
+//! Enemies, and the first kind of them. Slimes hop towards the nearest player, wind up, and
+//! lunge. Spawns and health ramp with time.
 
 use avian3d::prelude::Collider;
 use bevy::prelude::*;
@@ -23,21 +23,26 @@ const SPEED: f32 = 5.2;
 const GRAVITY: f32 = 26.0;
 const HOP_SPEED: f32 = 8.4;
 const WIND_UP: f32 = 0.45;
+/// How long a Slime needs after a strike before it does anything else.
+const RECOVERY: f32 = 0.7;
 const ATTACK_RANGE: f32 = 1.9;
 const ATTACK_DAMAGE: f32 = 9.0;
 const MAX_ALIVE: usize = 250;
 
+/// What every enemy has, whatever kind it is. What it does comes from a component of its
+/// own kind next to this one, such as [`Slime`], which also keeps `target` and `winding_up`
+/// up to date.
 #[derive(Component)]
 pub struct Enemy {
-    /// The child that squashes, stretches and flashes.
+    /// The child that flashes when it is hurt.
     pub body: Entity,
     /// Its size. Its middle is this high above its feet, and shots hit a ball this far around
     /// it.
     pub radius: f32,
-    hop_in: f32,
-    state: Attack,
     /// The player it is after.
     target: Option<Entity>,
+    /// Seconds until it strikes, while it is winding up.
+    winding_up: Option<f32>,
 }
 
 impl Enemy {
@@ -48,28 +53,25 @@ impl Enemy {
 
     /// Seconds until it strikes at this player, if it is winding up for them.
     pub fn strikes_in(&self, player: Entity) -> Option<f32> {
-        match self.state {
-            Attack::WindingUp(left) if self.target == Some(player) => Some(left),
-            _ => None,
-        }
+        self.winding_up.filter(|_| self.target == Some(player))
     }
 
     /// Whether it is about to strike, at anyone. Everyone near can hear that.
     pub fn is_winding_up(&self) -> bool {
-        matches!(self.state, Attack::WindingUp(_))
+        self.winding_up.is_some()
     }
 }
 
 #[cfg(test)]
 impl Enemy {
-    /// Something to shoot at in tests, with no body to draw.
+    /// Something to shoot at in tests, the size of a Slime, with no body to draw. Add a
+    /// [`Slime`] for it to act like one.
     pub fn dummy() -> Self {
         Self {
             body: Entity::PLACEHOLDER,
             radius: RADIUS,
-            hop_in: 0.0,
-            state: Attack::Ready,
             target: None,
+            winding_up: None,
         }
     }
 
@@ -80,13 +82,20 @@ impl Enemy {
             ..Self::dummy()
         }
     }
+
+    /// The same, about to strike.
+    pub fn winding_up(mut self, seconds: f32) -> Self {
+        self.winding_up = Some(seconds);
+        self
+    }
 }
 
-#[derive(Clone, Copy)]
-enum Attack {
-    Ready,
-    WindingUp(f32),
-    Recovering(f32),
+/// What only a Slime does: hopping, and swelling up before it strikes.
+#[derive(Component, Default)]
+pub struct Slime {
+    hop_in: f32,
+    /// Seconds until it is over its last strike.
+    recovering: f32,
 }
 
 #[derive(Resource)]
@@ -256,9 +265,12 @@ pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f3
             Enemy {
                 body,
                 radius: RADIUS,
-                hop_in: rng.range(0.0, 0.5),
-                state: Attack::Ready,
                 target: None,
+                winding_up: None,
+            },
+            Slime {
+                hop_in: rng.range(0.0, 0.5),
+                recovering: 0.0,
             },
             part_of_run(),
             Velocity::default(),
@@ -292,16 +304,16 @@ fn hop_and_attack(
     mut rng: ResMut<Rng>,
     mut hits: MessageWriter<PlayerHit>,
     players: Query<(Entity, &Transform), (With<Player>, Without<Downed>, Without<Enemy>)>,
-    mut enemies: Query<(&mut Transform, &mut Velocity, &mut Enemy)>,
+    mut slimes: Query<(&mut Transform, &mut Velocity, &mut Enemy, &mut Slime)>,
 ) {
     let dt = time.delta_secs();
     let shape = Collider::sphere(RADIUS);
-    for (mut transform, mut velocity, mut enemy) in &mut enemies {
+    for (mut transform, mut velocity, mut enemy, mut slime) in &mut slimes {
         let here = transform.translation;
         // Once it winds up it sticks to its target, who may have been warned about it.
-        let committed = match enemy.state {
-            Attack::WindingUp(_) => enemy.target.and_then(|target| players.get(target).ok()),
-            _ => None,
+        let committed = match enemy.winding_up {
+            Some(_) => enemy.target.and_then(|target| players.get(target).ok()),
+            None => None,
         };
         let target = committed.or_else(|| {
             players.iter().min_by(|(_, a), (_, b)| {
@@ -323,11 +335,9 @@ fn hop_and_attack(
                 .touch(&shape, centre, Vec3::NEG_Y, 0.06)
                 .is_some_and(|floor| floor.normal.y > 0.4);
 
-        enemy.state = match enemy.state {
-            Attack::Ready if in_range.is_some() && on_floor => Attack::WindingUp(WIND_UP),
-            Attack::Ready => Attack::Ready,
-            Attack::WindingUp(left) if left > dt => Attack::WindingUp(left - dt),
-            Attack::WindingUp(_) => {
+        match enemy.winding_up {
+            Some(left) if left > dt => enemy.winding_up = Some(left - dt),
+            Some(_) => {
                 // Stepping away during the wind-up avoids the hit.
                 if let Some(player) = in_range {
                     hits.write(PlayerHit {
@@ -335,18 +345,21 @@ fn hop_and_attack(
                         damage: ATTACK_DAMAGE,
                     });
                 }
-                Attack::Recovering(0.7)
+                enemy.winding_up = None;
+                slime.recovering = RECOVERY;
             }
-            Attack::Recovering(left) if left > dt => Attack::Recovering(left - dt),
-            Attack::Recovering(_) => Attack::Ready,
-        };
+            None if slime.recovering > 0.0 => slime.recovering -= dt,
+            None if in_range.is_some() && on_floor => enemy.winding_up = Some(WIND_UP),
+            None => {}
+        }
+        let ready = enemy.winding_up.is_none() && slime.recovering <= 0.0;
 
         if on_floor {
             velocity.0 = Vec3::ZERO;
-            enemy.hop_in -= dt;
-            if enemy.hop_in <= 0.0 && matches!(enemy.state, Attack::Ready) {
+            slime.hop_in -= dt;
+            if slime.hop_in <= 0.0 && ready {
                 velocity.0 = direction * SPEED * 1.25 + Vec3::Y * HOP_SPEED * rng.range(0.7, 1.0);
-                enemy.hop_in = rng.range(0.08, 0.3);
+                slime.hop_in = rng.range(0.08, 0.3);
             }
         }
         velocity.0.y -= GRAVITY * dt;
@@ -362,19 +375,19 @@ fn hop_and_attack(
 
 /// Squash and stretch, plus a swell that warns of an attack.
 fn animate(
-    enemies: Query<(&Enemy, &Velocity)>,
+    slimes: Query<(&Enemy, &Velocity), With<Slime>>,
     mut bodies: Query<&mut Transform, Without<Enemy>>,
     time: Res<Time>,
 ) {
     let blend = 1.0 - (-18.0 * time.delta_secs()).exp();
-    for (enemy, velocity) in &enemies {
+    for (enemy, velocity) in &slimes {
         let Ok(mut body) = bodies.get_mut(enemy.body) else {
             continue;
         };
-        let target = match enemy.state {
-            Attack::WindingUp(left) => Vec3::splat(1.0 + 0.4 * (1.0 - left / WIND_UP)),
-            _ if velocity.0.y.abs() > 1.0 => Vec3::new(0.88, 1.18, 0.88),
-            _ => Vec3::new(1.15, 0.78, 1.15),
+        let target = match enemy.winding_up {
+            Some(left) => Vec3::splat(1.0 + 0.4 * (1.0 - left / WIND_UP)),
+            None if velocity.0.y.abs() > 1.0 => Vec3::new(0.88, 1.18, 0.88),
+            None => Vec3::new(1.15, 0.78, 1.15),
         };
         body.scale = body.scale.lerp(target, blend);
         body.translation.y = RADIUS * body.scale.y;
@@ -482,8 +495,8 @@ mod tests {
                     .chain(),
             );
         let world = app.world_mut();
-        let slime = (Enemy::dummy(), Velocity::default(), Transform::default());
-        let slime = world.spawn(slime).id();
+        let slime = (Enemy::dummy(), Slime::default(), Velocity::default());
+        let slime = world.spawn((slime, Transform::default())).id();
         let players = places.map(|at| {
             let place = Transform::from_translation(at);
             world.spawn((Player, place)).id()
@@ -498,6 +511,28 @@ mod tests {
     fn play(app: &mut App, seconds: f32) -> Vec<Entity> {
         (0..(seconds * 60.0) as usize).for_each(|_| app.update());
         std::mem::take(&mut app.world_mut().resource_mut::<Struck>().0)
+    }
+
+    #[test]
+    fn only_slimes_hop_swell_and_strike() {
+        // The same enemy next to a player, as a Slime and as something else.
+        let after_four_seconds = |is_slime: bool| {
+            let (mut app, enemy, _) = slime_among([Vec3::X * 1.5]);
+            app.add_systems(Update, animate);
+            let world = app.world_mut();
+            let body = world.spawn(Transform::default()).id();
+            world.get_mut::<Enemy>(enemy).unwrap().body = body;
+            if !is_slime {
+                world.entity_mut(enemy).remove::<Slime>();
+            }
+            let struck = !play(&mut app, 4.0).is_empty();
+            let world = app.world();
+            let moved = world.get::<Transform>(enemy).unwrap().translation != Vec3::ZERO;
+            let squashed = world.get::<Transform>(body).unwrap().scale != Vec3::ONE;
+            (struck, moved, squashed)
+        };
+        assert_eq!(after_four_seconds(true), (true, true, true));
+        assert_eq!(after_four_seconds(false), (false, false, false));
     }
 
     #[test]
