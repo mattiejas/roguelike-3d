@@ -1,0 +1,22 @@
+[package]
+name = "roguelike-3d"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bevy = "0.20.1"
+
+# Keep our own code quick to compile, but optimise dependencies so the game runs well.
+# Reduced debug info keeps the target folder small.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

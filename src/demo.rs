@@ -1,0 +1,195 @@
+//! A self-playing mode for checking changes without a person at the keyboard:
+//!
+//! `cargo run -- --demo shots` plays for a while, saves screenshots into `shots`, then dies
+//! on purpose, restarts and exits. Add `--swarm 250` to start with that many enemies.
+
+use std::{
+    f32::consts::{PI, TAU},
+    path::PathBuf,
+};
+
+use bevy::{
+    prelude::*,
+    render::view::screenshot::{Screenshot, save_to_disk},
+    window::PresentMode,
+};
+
+use crate::{
+    GameState, Step,
+    combat::{Blast, Health},
+    enemy::{self, Enemy, Run},
+    items::{Inventory, Item, Pickup},
+    player::{Intent, Look, Player},
+};
+
+#[derive(Resource, Default, Clone)]
+pub struct Options {
+    demo: Option<PathBuf>,
+    pub swarm: usize,
+}
+
+impl Options {
+    fn from_args(mut args: impl Iterator<Item = String>) -> Self {
+        let mut options = Self::default();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--demo" => options.demo = args.next().map(PathBuf::from),
+                "--swarm" => {
+                    options.swarm = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                }
+                other => eprintln!("Ignoring unknown option {other}"),
+            }
+        }
+        options
+    }
+}
+
+pub fn is_demo(options: Res<Options>) -> bool {
+    options.demo.is_some()
+}
+
+/// Collect nearby items, otherwise circle and shoot the nearest enemy.
+fn play(
+    time: Res<Time>,
+    player: Single<&Transform, With<Player>>,
+    camera: Single<&Transform, With<Camera3d>>,
+    enemies: Query<&Transform, With<Enemy>>,
+    pickups: Query<&Transform, With<Pickup>>,
+    mut look: ResMut<Look>,
+    mut intent: ResMut<Intent>,
+) {
+    let here = player.translation;
+    let nearest = |things: &mut dyn Iterator<Item = Vec3>| {
+        things.min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
+    };
+    let enemy = nearest(&mut enemies.iter().map(|enemy| enemy.translation));
+    let pickup = nearest(&mut pickups.iter().map(|pickup| pickup.translation));
+
+    if let Some(enemy) = enemy {
+        // Aim from the camera, as a person would, so this also tests the crosshair.
+        let to = enemy + Vec3::Y * enemy::RADIUS - camera.translation;
+        let yaw = (-to.x).atan2(-to.z);
+        let turn = (yaw - look.yaw + PI).rem_euclid(TAU) - PI;
+        let blend = 1.0 - (-40.0 * time.delta_secs()).exp();
+        look.yaw += turn * blend;
+        let pitch = to.y.atan2(to.xz().length()).clamp(-1.3, 1.0);
+        look.pitch += (pitch - look.pitch) * blend;
+    }
+    let goal = match (pickup, enemy) {
+        (Some(pickup), _) => pickup - here,
+        (None, Some(enemy)) => {
+            let to = enemy - here;
+            to.cross(Vec3::Y).normalize_or_zero() - to.normalize_or_zero() * 0.6 - here * 0.05
+        }
+        (None, None) => -here,
+    };
+    let local = Quat::from_rotation_y(-look.yaw) * goal;
+    intent.movement = Vec2::new(local.x, -local.z).normalize_or_zero();
+    intent.fire = enemy.is_some();
+    intent.jump = time.elapsed_secs() % 3.0 < 0.1;
+}
+
+/// What the demo does, and when, in seconds.
+const SCREENSHOTS: [(f32, &str); 4] = [
+    (1.0, "1-start"),
+    (8.0, "2-fight"),
+    (14.0, "4-stacked"),
+    (16.0, "5-dead"),
+];
+const GRANT_ITEMS_AT: f32 = 10.0;
+const DIE_AT: f32 = 15.0;
+const RESTART_AT: f32 = 17.0;
+const EXIT_AT: f32 = 20.0;
+
+fn direct(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    options: Res<Options>,
+    run: Res<Run>,
+    enemies: Query<(), With<Enemy>>,
+    blasts: Query<(), With<Blast>>,
+    mut player: Query<(&mut Health, &mut Inventory), With<Player>>,
+    mut next: ResMut<NextState<GameState>>,
+    mut exit: MessageWriter<AppExit>,
+    mut previous: Local<f32>,
+    mut frames: Local<(u32, f32)>,
+    mut lowest_health: Local<Option<f32>>,
+    mut saw_blast: Local<bool>,
+) {
+    let now = time.elapsed_secs();
+    let reached = |at: f32| *previous < at && now >= at;
+
+    frames.0 += 1;
+    frames.1 = frames.1.max(time.delta_secs());
+    if now as u32 / 4 != *previous as u32 / 4 {
+        info!(
+            "demo {now:.0}s: {:.0} fps, slowest frame {:.1} ms, {} enemies, {} kills, {} players, lowest health {:?}",
+            frames.0 as f32 / 4.0,
+            frames.1 * 1000.0,
+            enemies.iter().len(),
+            run.kills,
+            player.iter().len(),
+            *lowest_health,
+        );
+        *frames = (0, 0.0);
+        *lowest_health = None;
+    }
+
+    let folder = options.demo.clone().unwrap_or_default();
+    let mut capture = |name: &str| {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(folder.join(format!("{name}.png"))));
+    };
+    for (at, name) in SCREENSHOTS {
+        if reached(at) {
+            capture(name);
+        }
+    }
+    // The first explosion after stacking items, whenever that happens to be.
+    if now > GRANT_ITEMS_AT && !*saw_blast && !blasts.is_empty() {
+        *saw_blast = true;
+        capture("3-effects");
+    }
+    if let Ok((mut health, mut inventory)) = player.single_mut() {
+        *lowest_health = Some(lowest_health.unwrap_or(health.current).min(health.current));
+        if now < DIE_AT {
+            health.current = health.current.max(30.0);
+        } else if reached(DIE_AT) {
+            health.current = 0.0;
+        }
+        if reached(GRANT_ITEMS_AT) {
+            for item in Item::ALL {
+                (0..4).for_each(|_| inventory.add(item));
+            }
+        }
+    }
+    if reached(RESTART_AT) {
+        next.set(GameState::Playing);
+    }
+    if reached(EXIT_AT) {
+        exit.write(AppExit::Success);
+    }
+    *previous = now;
+}
+
+fn prepare(options: Res<Options>, mut window: Single<&mut Window>) {
+    if let Some(folder) = &options.demo {
+        if let Err(error) = std::fs::create_dir_all(folder) {
+            warn!("Could not create {}: {error}", folder.display());
+        }
+        // Uncapped, so that the logged frame rate means something.
+        window.present_mode = PresentMode::AutoNoVsync;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.insert_resource(Options::from_args(std::env::args().skip(1)))
+        .add_systems(Startup, prepare.run_if(is_demo))
+        .add_systems(
+            Update,
+            (play.run_if(in_state(GameState::Playing)), direct)
+                .in_set(Step::Input)
+                .run_if(is_demo),
+        );
+}

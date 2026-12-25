@@ -1,0 +1,285 @@
+//! Slimes: they hop towards the player, wind up, and lunge. Spawns and health ramp with time.
+
+use bevy::prelude::*;
+
+use crate::{
+    GameState, Step,
+    arena::{Blocks, HALF_SIZE},
+    combat::{Flash, Health, PlayerHit},
+    demo::Options,
+    player::{Player, Velocity},
+    rng::Rng,
+    toon::{ToonMaterial, toon},
+};
+
+pub const RADIUS: f32 = 0.7;
+const SPEED: f32 = 5.2;
+const GRAVITY: f32 = 26.0;
+const HOP_SPEED: f32 = 8.4;
+const WIND_UP: f32 = 0.45;
+const ATTACK_RANGE: f32 = 1.9;
+const ATTACK_DAMAGE: f32 = 9.0;
+const MAX_ALIVE: usize = 250;
+
+#[derive(Component)]
+pub struct Enemy {
+    /// The child that squashes, stretches and flashes.
+    pub body: Entity,
+    hop_in: f32,
+    state: Attack,
+}
+
+#[cfg(test)]
+impl Enemy {
+    /// Something to shoot at in tests, with no body to draw.
+    pub fn dummy() -> Self {
+        Self {
+            body: Entity::PLACEHOLDER,
+            hop_in: 0.0,
+            state: Attack::Ready,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Attack {
+    Ready,
+    WindingUp(f32),
+    Recovering(f32),
+}
+
+#[derive(Resource)]
+pub struct EnemyLooks {
+    body: Handle<Mesh>,
+    eye: Handle<Mesh>,
+    pub skin: Handle<ToonMaterial>,
+    ink: Handle<ToonMaterial>,
+}
+
+impl FromWorld for EnemyLooks {
+    fn from_world(world: &mut World) -> Self {
+        let mut meshes = world.resource_mut::<Assets<Mesh>>();
+        let body = meshes.add(Sphere::new(RADIUS).mesh().ico(10).unwrap());
+        let eye = meshes.add(Sphere::new(0.11).mesh().ico(2).unwrap());
+        let mut materials = world.resource_mut::<Assets<ToonMaterial>>();
+        Self {
+            body,
+            eye,
+            skin: materials.add(toon(Color::srgb(0.62, 0.42, 0.88))),
+            ink: materials.add(toon(Color::srgb(0.08, 0.05, 0.14))),
+        }
+    }
+}
+
+/// How far into the run we are, which decides how hard it is.
+#[derive(Resource, Default)]
+pub struct Run {
+    pub seconds: f32,
+    pub kills: u32,
+    next_wave: f32,
+}
+
+fn start_run(mut run: ResMut<Run>) {
+    *run = Run {
+        next_wave: 3.0,
+        ..default()
+    };
+}
+
+fn spawn_waves(
+    time: Res<Time>,
+    options: Res<Options>,
+    looks: Res<EnemyLooks>,
+    blocks: Res<Blocks>,
+    alive: Query<(), With<Enemy>>,
+    player: Single<&Transform, With<Player>>,
+    mut run: ResMut<Run>,
+    mut rng: ResMut<Rng>,
+    mut commands: Commands,
+) {
+    run.seconds += time.delta_secs();
+    if run.seconds < run.next_wave {
+        return;
+    }
+    let minutes = run.seconds / 60.0;
+    run.next_wave = run.seconds + (4.0 - minutes * 0.5).max(1.5);
+
+    let room = MAX_ALIVE
+        .max(options.swarm)
+        .saturating_sub(alive.iter().len());
+    let wave = (3.0 + minutes * 3.0) as usize;
+    for _ in 0..wave.max(options.swarm).min(room) {
+        let limit = HALF_SIZE - 2.0;
+        // Try a few spots, and take the first that isn't on top of the player.
+        let spot = (0..8)
+            .map(|_| Vec3::new(rng.range(-limit, limit), 0.0, rng.range(-limit, limit)))
+            .find(|spot| spot.distance(player.translation) > 12.0);
+        let Some(spot) = spot else { continue };
+        let spot = blocks.push_out(spot, RADIUS, RADIUS * 2.0);
+        spawn(
+            &mut commands,
+            &looks,
+            spot,
+            24.0 * (1.0 + minutes * 0.6),
+            &mut rng,
+        );
+    }
+}
+
+fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f32, rng: &mut Rng) {
+    let eye = |x: f32| {
+        (
+            Mesh3d(looks.eye.clone()),
+            MeshMaterial3d(looks.ink.clone()),
+            Transform::from_xyz(x, 0.2, -0.62).with_scale(Vec3::new(1.0, 1.6, 0.6)),
+        )
+    };
+    let body = commands
+        .spawn((
+            Mesh3d(looks.body.clone()),
+            MeshMaterial3d(looks.skin.clone()),
+            Transform::from_xyz(0.0, RADIUS, 0.0),
+            children![eye(-0.24), eye(0.24)],
+        ))
+        .id();
+    commands
+        .spawn((
+            Enemy {
+                body,
+                hop_in: rng.range(0.0, 0.5),
+                state: Attack::Ready,
+            },
+            DespawnOnExit(GameState::Dead),
+            Velocity::default(),
+            Health::full(health),
+            Transform::from_translation(spot + Vec3::Y * 5.0),
+            Visibility::default(),
+        ))
+        .add_child(body);
+}
+
+/// Checks every pair. That is fine for a few hundred slimes; use a grid beyond that.
+fn spread_out(time: Res<Time>, mut enemies: Query<&mut Transform, With<Enemy>>) {
+    let push = 1.0 - (-12.0 * time.delta_secs()).exp();
+    let mut pairs = enemies.iter_combinations_mut();
+    while let Some([mut a, mut b]) = pairs.fetch_next() {
+        let offset = a.translation - b.translation;
+        let distance = offset.length();
+        let overlap = RADIUS * 2.0 - distance;
+        if overlap > 0.0 {
+            let flat = Vec3::new(offset.x, 0.0, offset.z);
+            let nudge = flat.try_normalize().unwrap_or(Vec3::X) * overlap * 0.5 * push;
+            a.translation += nudge;
+            b.translation -= nudge;
+        }
+    }
+}
+
+fn hop_and_attack(
+    time: Res<Time>,
+    blocks: Res<Blocks>,
+    mut rng: ResMut<Rng>,
+    mut hits: MessageWriter<PlayerHit>,
+    player: Single<&Transform, (With<Player>, Without<Enemy>)>,
+    mut enemies: Query<(&mut Transform, &mut Velocity, &mut Enemy)>,
+) {
+    let dt = time.delta_secs();
+    for (mut transform, mut velocity, mut enemy) in &mut enemies {
+        let to_player = player.translation - transform.translation;
+        let flat = Vec3::new(to_player.x, 0.0, to_player.z);
+        let direction = flat.normalize_or_zero();
+        let in_range = flat.length() < ATTACK_RANGE && to_player.y.abs() < 1.5;
+        let floor = blocks.floor_below(transform.translation, RADIUS);
+        let on_floor = transform.translation.y <= floor + 0.01;
+
+        enemy.state = match enemy.state {
+            Attack::Ready if in_range && on_floor => Attack::WindingUp(WIND_UP),
+            Attack::Ready => Attack::Ready,
+            Attack::WindingUp(left) if left > dt => Attack::WindingUp(left - dt),
+            Attack::WindingUp(_) => {
+                // Stepping away during the wind-up avoids the hit.
+                if in_range {
+                    hits.write(PlayerHit(ATTACK_DAMAGE));
+                }
+                Attack::Recovering(0.7)
+            }
+            Attack::Recovering(left) if left > dt => Attack::Recovering(left - dt),
+            Attack::Recovering(_) => Attack::Ready,
+        };
+
+        if on_floor {
+            velocity.0.x = 0.0;
+            velocity.0.z = 0.0;
+            enemy.hop_in -= dt;
+            if enemy.hop_in <= 0.0 && matches!(enemy.state, Attack::Ready) {
+                velocity.0 = direction * SPEED * 1.25 + Vec3::Y * HOP_SPEED * rng.range(0.7, 1.0);
+                enemy.hop_in = rng.range(0.08, 0.3);
+            }
+        }
+        velocity.0.y -= GRAVITY * dt;
+
+        let moved = transform.translation + velocity.0 * dt;
+        let mut position = blocks.push_out(moved, RADIUS, RADIUS * 2.0);
+        let floor = blocks.floor_below(position, RADIUS);
+        if position.y <= floor && velocity.0.y <= 0.0 {
+            position.y = floor;
+            velocity.0.y = 0.0;
+        }
+        transform.translation = position;
+        if direction != Vec3::ZERO {
+            transform.look_to(direction, Vec3::Y);
+        }
+    }
+}
+
+/// Squash and stretch, plus a swell that warns of an attack.
+fn animate(
+    enemies: Query<(&Enemy, &Velocity)>,
+    mut bodies: Query<&mut Transform, Without<Enemy>>,
+    time: Res<Time>,
+) {
+    let blend = 1.0 - (-18.0 * time.delta_secs()).exp();
+    for (enemy, velocity) in &enemies {
+        let Ok(mut body) = bodies.get_mut(enemy.body) else {
+            continue;
+        };
+        let target = match enemy.state {
+            Attack::WindingUp(left) => Vec3::splat(1.0 + 0.4 * (1.0 - left / WIND_UP)),
+            _ if velocity.0.y.abs() > 1.0 => Vec3::new(0.88, 1.18, 0.88),
+            _ => Vec3::new(1.15, 0.78, 1.15),
+        };
+        body.scale = body.scale.lerp(target, blend);
+        body.translation.y = RADIUS * body.scale.y;
+    }
+}
+
+fn flash(
+    mut commands: Commands,
+    time: Res<Time>,
+    looks: Res<EnemyLooks>,
+    mut flashing: Query<(Entity, &mut Flash, &mut MeshMaterial3d<ToonMaterial>)>,
+) {
+    for (entity, mut flash, mut material) in &mut flashing {
+        flash.0 -= time.delta_secs();
+        if flash.0 <= 0.0 {
+            material.0 = looks.skin.clone();
+            commands.entity(entity).remove::<Flash>();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<EnemyLooks>()
+        .init_resource::<Run>()
+        .add_systems(OnEnter(GameState::Playing), start_run)
+        .add_systems(
+            Update,
+            (
+                (spawn_waves, spread_out, hop_and_attack)
+                    .chain()
+                    .in_set(Step::Move),
+                (animate, flash).in_set(Step::Present),
+            )
+                .run_if(in_state(GameState::Playing)),
+        );
+}
