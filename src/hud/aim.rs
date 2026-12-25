@@ -1,5 +1,5 @@
 //! Around the crosshair: the marker for a hit, and the warning for a Slime about to strike
-//! from where you aren't looking.
+//! you from where you aren't looking.
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -9,7 +9,7 @@ use super::{Fade, Since, approach};
 use crate::{
     combat::Hit,
     enemy::{Enemy, RADIUS},
-    player::{Look, Player},
+    player::{LocalPlayer, Look},
     theme::{DESIGN, Theme, area, heading},
 };
 
@@ -98,9 +98,8 @@ fn sees(eye: &Transform, view: &PerspectiveProjection, middle: Vec3, radius: f32
 
 pub fn update(
     time: Res<Time>,
-    look: Res<Look>,
     mut hits: MessageReader<Hit>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(Entity, &Transform, &Look), With<LocalPlayer>>,
     camera: Single<(&Transform, &Projection), With<Camera3d>>,
     enemies: Query<(Entity, &Transform, &Enemy)>,
     marker: Single<(&mut Since, &mut Visibility, &mut UiTransform), With<HitMarker>>,
@@ -110,9 +109,15 @@ pub fn update(
     >,
     mut arrow: Single<&mut UiTransform, (With<Arrow>, Without<HitMarker>)>,
 ) {
+    let (you, player, look) = *player;
     let (mut since, mut visible, mut place) = marker.into_inner();
     // Sparks and explosions hit by themselves; this is about your aim.
-    if hits.read().filter(|hit| hit.direct).count() > 0 {
+    if hits
+        .read()
+        .filter(|hit| hit.direct && hit.by == you)
+        .count()
+        > 0
+    {
         *since = Since::NOW;
     }
     visible.set_if_neq(match since.0 < HIT_TIME {
@@ -131,7 +136,7 @@ pub fn update(
     };
     let soonest = enemies
         .iter()
-        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy.strikes_in()?)))
+        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy.strikes_in(you)?)))
         .filter(|(_, at, _)| unseen(at))
         .min_by(|a, b| a.2.total_cmp(&b.2));
 

@@ -194,7 +194,7 @@ fn hear_slimes(
 ) {
     before.retain(|&slime, _| slimes.contains(slime));
     for (slime, place, velocity, enemy) in &slimes {
-        let now = (velocity.0.y > 1.0, enemy.strikes_in().is_some());
+        let now = (velocity.0.y > 1.0, enemy.is_winding_up());
         let before = before.insert(slime, now).unwrap_or_default();
         if now.0 && !before.0 {
             heard.note(Sound::SlimeHop, place.translation, 1.0);

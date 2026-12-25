@@ -7,13 +7,14 @@ use super::{
     pages::{Motion, Page, group, page},
 };
 use crate::{
+    combat::KillCount,
     enemy::Run,
     flow::{Go, Screen},
     hud::clock,
     items::{Inventory, Item},
     panel::{Border, Panel},
     parts::{badge, card, keycap},
-    player::Player,
+    player::LocalPlayer,
     rng::Rng,
     theme::{INK, ORANGE, ORANGE_DARK, PAPER, PENCIL, SHADE, Theme, YELLOW, area, black, bold},
 };
@@ -58,8 +59,9 @@ pub fn open(
     theme: Res<Theme>,
     run: Res<Run>,
     mut rng: ResMut<Rng>,
-    inventory: Single<&Inventory, With<Player>>,
+    player: Single<(&Inventory, &KillCount), With<LocalPlayer>>,
 ) {
+    let (inventory, kills) = *player;
     let theme = &*theme;
     let words = LAST_WORDS[(rng.unit() * LAST_WORDS.len() as f32) as usize];
     page(&mut commands, Screen::Dead, |page| {
@@ -104,8 +106,8 @@ pub fn open(
                     theme.words(style, (932.0, 109.0), words),
                     UiTransform::from_rotation(Rot2::degrees(-1.0)),
                 ));
-                score(sheet, theme, &run);
-                items(sheet, theme, *inventory);
+                score(sheet, theme, &run, kills.0);
+                items(sheet, theme, inventory);
             });
 
         page.spawn(group(Motion::Slide(from_right).after(0.05, 0.2)))
@@ -121,14 +123,14 @@ pub fn open(
     });
 }
 
-fn score(sheet: &mut ChildSpawnerCommands, theme: &Theme, run: &Run) {
+fn score(sheet: &mut ChildSpawnerCommands, theme: &Theme, run: &Run, kills: u32) {
     // Long numbers get smaller, so they stay between their icon and the next line.
     let fitted = |count: &Count, room: f32| {
         let length = count.shown(1.0).len() as f32;
         black((room / length).min(44.0))
     };
     let time = Count::Time(run.seconds);
-    let kills = Count::Kills(run.kills);
+    let kills = Count::Kills(kills);
     sheet.spawn(theme.image("hud/clock.png", (756.5, 156.0), (47.0, 48.0)));
     let style = fitted(&time, 220.0);
     sheet.spawn((time, theme.words(style, (808.0, 196.0), "")));

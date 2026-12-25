@@ -45,7 +45,7 @@ and `%APPDATA%` on Windows.
 | `src/skate.rs` | How the Skater moves. The numbers that decide the feel are at the top |
 | `src/playground.rs` | Ramps, quarter-pipes and walls |
 | `src/ground.rs` | Collision queries shared by everything that moves |
-| `src/player.rs` | Input, movement, camera |
+| `src/player.rs` | The players: input, movement, camera |
 | `src/skater.rs` | What the Skater looks like |
 | `src/enemy.rs` | Slimes, spawning, difficulty over time |
 | `src/combat.rs` | Shots, damage, on-hit and on-kill effects |
@@ -73,6 +73,7 @@ and `%APPDATA%` on Windows.
 | `--tour <folder>` | Skates a few set lines |
 | `--demo <folder>` | Fights by itself, dies, restarts, and logs the frame rate |
 | `--swarm <number>` | Starts the demo with that many Slimes |
+| `--idle <number>` | Adds that many idle Skaters, in a normal Run too |
 | `--ui <folder>` | Goes through every screen and HUD situation |
 
 Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by

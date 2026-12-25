@@ -192,6 +192,14 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        combat::{Health, KillCount},
+        enemy::Run,
+        items::{Collected, Inventory, Item},
+        player::{LocalPlayer, Player},
+        settings::Settings,
+        theme,
+    };
 
     #[test]
     fn motion_starts_and_ends_at_rest() {
@@ -219,6 +227,66 @@ mod tests {
             assert_eq!(run(0.0, 1.0, 0.3), 1.0);
             assert!((run(1.0, 0.0, 0.2) - 0.5).abs() < 0.01);
             assert_eq!(run(1.0, 0.0, 0.5), 0.0);
+        }
+    }
+
+    #[test]
+    fn it_shows_the_player_on_this_computer() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Font>()
+            .init_resource::<UiScale>()
+            .init_resource::<Settings>()
+            .init_resource::<Run>()
+            .add_message::<Collected>()
+            .add_plugins(theme::plugin)
+            .add_systems(Startup, |mut commands: Commands, theme: Res<Theme>| {
+                commands.spawn_empty().with_children(|hud| {
+                    stats::build(hud, &theme);
+                    health::build(hud, &theme);
+                    items::build(hud);
+                });
+            })
+            .add_systems(
+                Update,
+                (
+                    health::update,
+                    stats::update,
+                    items::announce,
+                    items::deal_cards,
+                ),
+            );
+        let mut add = |health: f32, kills: u32, item: Item| {
+            let mut inventory = Inventory::default();
+            inventory.add(item);
+            let state = (Health::full(health), KillCount(kills), inventory);
+            app.world_mut().spawn((Player, state)).id()
+        };
+        let other = add(11.0, 22, Item::ChainSpark);
+        let you = add(33.0, 44, Item::QuickTrigger);
+        app.world_mut().entity_mut(you).insert(LocalPlayer);
+        app.update();
+
+        let shown = |app: &mut App| {
+            app.update();
+            let world = app.world_mut();
+            let mut texts = world.query::<&Text>();
+            let texts: Vec<_> = texts.iter(world).map(|text| text.0.clone()).collect();
+            move |words: &str| texts.iter().any(|text| text == words)
+        };
+        let now = shown(&mut app);
+        assert!(now("33") && now("44"));
+        assert!(!now("11") && !now("22"));
+        let world = app.world_mut();
+        let cards = world.query::<&items::Card>().iter(world).count();
+        assert_eq!(cards, 1);
+
+        // Only your own Items are announced.
+        let item = Item::VolatileHeart;
+        for (by, announced) in [(other, false), (you, true)] {
+            app.world_mut().write_message(Collected { by, item });
+            assert_eq!(shown(&mut app)(item.name()), announced);
         }
     }
 }

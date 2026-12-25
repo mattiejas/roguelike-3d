@@ -6,7 +6,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     GameState, Step,
-    enemy::{self, Enemy, Run},
+    enemy::{self, Enemy},
     flow::part_of_run,
     ground::Ground,
     items::Inventory,
@@ -40,8 +40,26 @@ impl Health {
 #[derive(Component, Default)]
 pub struct FireCooldown(f32);
 
+/// Seconds left of the safety after being hit.
+#[derive(Component, Default)]
+pub struct SafeTime(f32);
+
+/// The enemies this player killed during the Run, with whatever means.
+#[derive(Component, Default)]
+pub struct KillCount(pub u32);
+
+/// Out of health: lying down, unable to act, and of no more interest to enemies.
+#[derive(Component)]
+pub struct Downed;
+
+impl Downed {
+    /// Lying on their side, players are held up by their width.
+    pub const LIFT: Vec3 = Vec3::new(0.0, crate::skate::RADIUS, 0.0);
+}
+
 #[derive(Component)]
 pub struct Shot {
+    by: Entity,
     velocity: Vec3,
     life: f32,
 }
@@ -52,6 +70,8 @@ pub struct Flash(pub f32);
 
 #[derive(Message)]
 pub struct Hit {
+    /// The player who caused it, whose Items decide what else happens.
+    pub by: Entity,
     pub enemy: Entity,
     damage: f32,
     /// Only direct hits can set off sparks, so sparks can't loop forever.
@@ -59,7 +79,10 @@ pub struct Hit {
 }
 
 #[derive(Message)]
-pub struct PlayerHit(pub f32);
+pub struct PlayerHit {
+    pub player: Entity,
+    pub damage: f32,
+}
 
 #[derive(Message)]
 pub struct EnemyKilled {
@@ -122,45 +145,52 @@ fn enemy_centre(transform: &Transform) -> Vec3 {
 fn shoot(
     mut commands: Commands,
     time: Res<Time>,
-    intent: Res<Intent>,
-    look: Res<Look>,
     ground: Ground,
     effects: Res<Effects>,
-    camera: Single<&Transform, With<Camera3d>>,
-    player: Single<(&Transform, &Inventory, &mut FireCooldown), With<Player>>,
+    mut players: Query<
+        (
+            Entity,
+            &Transform,
+            &Look,
+            &Intent,
+            &Inventory,
+            &mut FireCooldown,
+        ),
+        (With<Player>, Without<Downed>),
+    >,
     enemies: Query<&Transform, With<Enemy>>,
 ) {
-    let (player, inventory, mut cooldown) = player.into_inner();
-    cooldown.0 = (cooldown.0 - time.delta_secs()).max(0.0);
-    if !intent.fire || cooldown.0 > 0.0 {
-        return;
+    for (by, player, look, intent, inventory, mut cooldown) in &mut players {
+        cooldown.0 = (cooldown.0 - time.delta_secs()).max(0.0);
+        if !intent.fire || cooldown.0 > 0.0 {
+            continue;
+        }
+        cooldown.0 = 1.0 / inventory.shots_per_second();
+
+        // Shots leave the gun but must land under the crosshair, so find what the camera sees.
+        let forward = look.rotation() * Vec3::NEG_Z;
+        let past_player = (player.translation - look.eye).dot(forward).max(0.0);
+        let start = look.eye + forward * past_player;
+        let distance = enemies
+            .iter()
+            .filter_map(|enemy| ray_sphere(start, forward, enemy_centre(enemy), enemy::RADIUS))
+            .fold(ground.ray(start, forward, 120.0), f32::min);
+        let target = start + forward * distance.max(1.5);
+
+        let muzzle = player.transform_point(Vec3::new(0.55, 1.0, -0.8));
+        commands.spawn((
+            Shot {
+                by,
+                velocity: (target - muzzle).normalize_or(forward) * SHOT_SPEED,
+                life: 2.0,
+            },
+            part_of_run(),
+            NotShadowCaster,
+            Mesh3d(effects.ball.clone()),
+            MeshMaterial3d(effects.shot.clone()),
+            Transform::from_translation(muzzle).with_scale(Vec3::splat(SHOT_RADIUS)),
+        ));
     }
-    cooldown.0 = 1.0 / inventory.shots_per_second();
-
-    // Shots leave the gun but must land under the crosshair, so find what the camera sees.
-    let forward = look.rotation() * Vec3::NEG_Z;
-    let past_player = (player.translation - camera.translation)
-        .dot(forward)
-        .max(0.0);
-    let start = camera.translation + forward * past_player;
-    let distance = enemies
-        .iter()
-        .filter_map(|enemy| ray_sphere(start, forward, enemy_centre(enemy), enemy::RADIUS))
-        .fold(ground.ray(start, forward, 120.0), f32::min);
-    let target = start + forward * distance.max(1.5);
-
-    let muzzle = player.transform_point(Vec3::new(0.55, 1.0, -0.8));
-    commands.spawn((
-        Shot {
-            velocity: (target - muzzle).normalize_or(forward) * SHOT_SPEED,
-            life: 2.0,
-        },
-        part_of_run(),
-        NotShadowCaster,
-        Mesh3d(effects.ball.clone()),
-        MeshMaterial3d(effects.shot.clone()),
-        Transform::from_translation(muzzle).with_scale(Vec3::splat(SHOT_RADIUS)),
-    ));
 }
 
 fn fly(
@@ -190,6 +220,7 @@ fn fly(
         shot.life -= dt;
         if let Some((enemy, _)) = struck {
             hits.write(Hit {
+                by: shot.by,
                 enemy,
                 damage: SHOT_DAMAGE,
                 direct: true,
@@ -208,10 +239,9 @@ fn damage_enemies(
     mut hits: MessageReader<Hit>,
     mut killed: MessageWriter<EnemyKilled>,
     mut rng: ResMut<Rng>,
-    mut run: ResMut<Run>,
     effects: Res<Effects>,
     ground: Ground,
-    inventory: Single<&Inventory, With<Player>>,
+    mut players: Query<(&Inventory, &mut KillCount), With<Player>>,
     mut enemies: Query<(Entity, &Transform, &mut Health, &Enemy)>,
 ) {
     // Effects add more hits to the queue, so a whole chain reaction resolves in one frame.
@@ -226,6 +256,9 @@ fn damage_enemies(
             continue;
         }
         health.current -= hit.damage;
+        // Someone who left the Run can still have a shot in the air.
+        let mut by = players.get_mut(hit.by).ok();
+        let inventory = by.as_ref().map(|(inventory, _)| *inventory);
         let died = health.current <= 0.0;
         let floor = transform.translation;
         let centre = enemy_centre(transform);
@@ -246,7 +279,7 @@ fn damage_enemies(
             found
         };
 
-        let sparks = inventory.spark_targets();
+        let sparks = inventory.map_or(0, Inventory::spark_targets);
         if hit.direct && sparks > 0 && rng.chance(SPARK_CHANCE) {
             for (other, at) in nearby(SPARK_RANGE).into_iter().take(sparks) {
                 commands.spawn((
@@ -259,6 +292,7 @@ fn damage_enemies(
                     },
                 ));
                 queue.push_back(Hit {
+                    by: hit.by,
                     enemy: other,
                     damage: hit.damage * SPARK_DAMAGE,
                     direct: false,
@@ -267,9 +301,10 @@ fn damage_enemies(
         }
 
         if died {
-            if let Some(explosion) = inventory.explosion() {
+            if let Some(explosion) = inventory.and_then(Inventory::explosion) {
                 for (other, _) in nearby(explosion.radius) {
                     queue.push_back(Hit {
+                        by: hit.by,
                         enemy: other,
                         damage: explosion.damage,
                         direct: false,
@@ -287,7 +322,9 @@ fn damage_enemies(
                     Transform::from_translation(centre).with_scale(Vec3::splat(0.3)),
                 ));
             }
-            run.kills += 1;
+            if let Some((_, kills)) = &mut by {
+                kills.0 += 1;
+            }
             killed.write(EnemyKilled {
                 floor: Vec3::new(floor.x, ground.floor_below(floor), floor.z),
             });
@@ -296,28 +333,44 @@ fn damage_enemies(
     }
 }
 
-fn damage_player(
+/// The Run goes on until the last player is Downed.
+fn damage_players(
+    mut commands: Commands,
     time: Res<Time>,
     mut hits: MessageReader<PlayerHit>,
-    mut safe_for: Local<f32>,
     mut next: ResMut<NextState<GameState>>,
-    player: Single<(&mut Health, &mut Transform), With<Player>>,
+    mut players: Query<
+        (Entity, &mut Health, &mut SafeTime, &mut Transform),
+        (With<Player>, Without<Downed>),
+    >,
 ) {
-    let (mut health, mut transform) = player.into_inner();
-    *safe_for -= time.delta_secs();
+    for (_, _, mut safe_for, _) in &mut players {
+        safe_for.0 -= time.delta_secs();
+    }
     for hit in hits.read() {
-        if *safe_for <= 0.0 {
-            health.current -= hit.0;
-            *safe_for = PLAYER_SAFE_TIME;
+        if let Ok((_, mut health, mut safe_for, _)) = players.get_mut(hit.player)
+            && safe_for.0 <= 0.0
+        {
+            health.current -= hit.damage;
+            safe_for.0 = PLAYER_SAFE_TIME;
         }
     }
-    if health.current <= 0.0 {
-        health.current = 0.0;
-        transform.rotate_local_z(1.45);
-        transform.translation.y += crate::skate::RADIUS;
+
+    let (mut standing, mut fallen) = (0, 0);
+    for (player, mut health, _, mut transform) in &mut players {
+        if health.current <= 0.0 {
+            fallen += 1;
+            health.current = 0.0;
+            transform.rotate_local_z(1.45);
+            transform.translation += Downed::LIFT;
+            commands.entity(player).insert(Downed);
+        } else {
+            standing += 1;
+            health.current = (health.current + PLAYER_REGEN * time.delta_secs()).min(health.max);
+        }
+    }
+    if fallen > 0 && standing == 0 {
         next.set(GameState::Dead);
-    } else {
-        health.current = (health.current + PLAYER_REGEN * time.delta_secs()).min(health.max);
     }
 }
 
@@ -373,7 +426,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (fly, shoot).chain().in_set(Step::Attack),
-                (damage_enemies, damage_player).in_set(Step::Damage),
+                (damage_enemies, damage_players).in_set(Step::Damage),
                 show_effects.in_set(Step::Present),
             ),
         );
@@ -383,10 +436,23 @@ pub fn plugin(app: &mut App) {
 mod tests {
     use std::time::Duration;
 
-    use bevy::ecs::system::RunSystemOnce;
+    use bevy::{ecs::system::RunSystemOnce, state::app::StatesPlugin, time::TimeUpdateStrategy};
 
     use super::*;
-    use crate::{ground::testing, player::follow_player};
+    use crate::{
+        ground::testing,
+        items::Item,
+        player::{LocalPlayer, follow_player},
+    };
+
+    fn no_effects() -> Effects {
+        Effects {
+            ball: default(),
+            shot: default(),
+            blast: default(),
+            flash: default(),
+        }
+    }
 
     /// Fire once at an enemy placed under the crosshair, and report whether it was hit.
     fn hits_what_the_crosshair_covers(look: Look, distance: f32) -> bool {
@@ -395,21 +461,14 @@ mod tests {
         let mut app = testing::app(60.0, []);
         let world = app.world_mut();
         world.init_resource::<Messages<Hit>>();
-        world.insert_resource(look);
-        world.insert_resource(Intent {
-            fire: true,
-            ..default()
-        });
-        world.insert_resource(Effects {
-            ball: default(),
-            shot: default(),
-            blast: default(),
-            flash: default(),
-        });
+        world.insert_resource(no_effects());
         world.spawn((
-            Player,
-            Inventory::default(),
-            FireCooldown::default(),
+            LocalPlayer,
+            look,
+            Intent {
+                fire: true,
+                ..default()
+            },
             Transform::from_rotation(facing),
         ));
         let camera = world
@@ -439,8 +498,13 @@ mod tests {
         for distance in [2.0, 5.0, 12.0, 30.0] {
             for yaw in [0.0, 1.0, 2.5, -2.0] {
                 for pitch in [-0.05, 0.1, 0.4] {
+                    let look = Look {
+                        yaw,
+                        pitch,
+                        ..default()
+                    };
                     assert!(
-                        hits_what_the_crosshair_covers(Look { yaw, pitch }, distance),
+                        hits_what_the_crosshair_covers(look, distance),
                         "missed at distance {distance}, yaw {yaw}, pitch {pitch}"
                     );
                 }
@@ -461,5 +525,91 @@ mod tests {
             ray_sphere(Vec3::ZERO, Vec3::X, Vec3::X * 0.5, 1.0),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn hits_and_kills_count_for_whoever_caused_them() {
+        let mut app = testing::app(60.0, []);
+        app.add_message::<Hit>()
+            .add_message::<EnemyKilled>()
+            .insert_resource(no_effects())
+            .insert_resource(Rng::new(1))
+            .add_systems(Update, (fly, shoot, damage_enemies).chain());
+        let world = app.world_mut();
+
+        // Two players back to back, each with a weak Slime ahead and a tough one beside that.
+        let mut explosive = Inventory::default();
+        explosive.add(Item::VolatileHeart);
+        let mut place = |yaw: f32, inventory: Inventory| {
+            let facing = Quat::from_rotation_y(yaw);
+            let at = facing * Vec3::NEG_Z * 5.0;
+            let look = Look {
+                yaw,
+                pitch: 0.0,
+                eye: at + Vec3::Y,
+            };
+            let fire = Intent {
+                fire: true,
+                ..default()
+            };
+            let stance = Transform::from_translation(at).with_rotation(facing);
+            let player = world.spawn((Player, look, fire, inventory, stance)).id();
+            let mut slime = |offset: Vec3, health: f32| {
+                let spot = Transform::from_translation(at + facing * offset);
+                let mut enemy = Enemy::dummy();
+                enemy.body = world.spawn_empty().id();
+                world.spawn((enemy, Health::full(health), spot)).id()
+            };
+            let ahead = slime(Vec3::new(0.0, 0.3, -8.0), 1.0);
+            let beside = slime(Vec3::new(2.0, 0.3, -8.0), 100.0);
+            (player, ahead, beside)
+        };
+        let one = place(0.0, explosive);
+        let other = place(std::f32::consts::PI, Inventory::default());
+        for _ in 0..12 {
+            app.update();
+        }
+
+        let world = app.world();
+        for (player, ahead, _) in [one, other] {
+            assert!(world.get_entity(ahead).is_err(), "hit what they aimed at");
+            assert_eq!(world.get::<KillCount>(player).unwrap().0, 1);
+        }
+        let health = |slime| world.get::<Health>(slime).unwrap().current;
+        assert_eq!(health(one.2), 86.0, "their Item made it explode");
+        assert_eq!(health(other.2), 100.0, "they have no such Item");
+    }
+
+    #[test]
+    fn the_run_is_lost_when_nobody_is_left_standing() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, StatesPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                16,
+            )))
+            .insert_state(GameState::Playing)
+            .add_message::<PlayerHit>()
+            .add_systems(Update, damage_players);
+        let players = [0, 1].map(|_| app.world_mut().spawn(Player).id());
+        let hurt = |app: &mut App, player: Entity, damage: f32| {
+            app.world_mut().write_message(PlayerHit { player, damage });
+            (0..2).for_each(|_| app.update());
+            let world = app.world();
+            let health = players.map(|player| world.get::<Health>(player).unwrap().current);
+            (health, **world.resource::<State<GameState>>())
+        };
+
+        let (health, _) = hurt(&mut app, players[0], 30.0);
+        assert!(health[0] < 71.0 && health[1] == 100.0, "{health:?}");
+        // Each has their own moment of safety after a hit.
+        let (health, _) = hurt(&mut app, players[1], 40.0);
+        assert!(health[0] < 71.0 && health[1] < 61.0, "{health:?}");
+
+        (0..30).for_each(|_| app.update());
+        let (health, state) = hurt(&mut app, players[0], 200.0);
+        assert_eq!((health[0], state), (0.0, GameState::Playing));
+        assert!(app.world().get::<Downed>(players[0]).is_some());
+        let (_, state) = hurt(&mut app, players[1], 200.0);
+        assert_eq!(state, GameState::Dead);
     }
 }

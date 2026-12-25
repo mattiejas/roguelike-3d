@@ -7,7 +7,7 @@ use crate::{
     items::{Collected, Inventory, Item},
     panel::{Border, Panel, Shape},
     parts,
-    player::Player,
+    player::LocalPlayer,
     theme::{PAPER, Theme, YELLOW, area, black, bold},
 };
 
@@ -91,7 +91,7 @@ fn spawn_card(cards: &mut ChildSpawnerCommands, theme: &Theme, card: Card) {
 pub fn deal_cards(
     mut commands: Commands,
     theme: Res<Theme>,
-    inventory: Single<&Inventory, With<Player>>,
+    inventory: Single<&Inventory, With<LocalPlayer>>,
     row: Single<Entity, With<Cards>>,
     mut cards: Query<(Entity, &mut Card, Option<&Children>)>,
     badges: Query<(), With<Badge>>,
@@ -159,10 +159,12 @@ pub fn announce(
     mut commands: Commands,
     theme: Res<Theme>,
     mut collected: MessageReader<Collected>,
+    you: Single<Entity, With<LocalPlayer>>,
     cards: Single<Entity, With<Cards>>,
     old: Query<Entity, With<Message>>,
 ) {
-    let Some(&Collected(item)) = collected.read().last() else {
+    let yours = collected.read().filter(|collected| collected.by == *you);
+    let Some(&Collected { item, .. }) = yours.last() else {
         return;
     };
     old.iter().for_each(|old| commands.entity(old).despawn());

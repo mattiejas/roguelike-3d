@@ -1,4 +1,4 @@
-//! The player, their input, and the over-the-shoulder camera.
+//! The players, the input of the one on this computer, and the over-the-shoulder camera.
 
 use avian3d::prelude::Collider;
 use bevy::{
@@ -13,8 +13,8 @@ use bevy::{
 
 use crate::{
     GameState, Step,
-    combat::{FireCooldown, Health},
-    demo::is_scripted,
+    combat::{Downed, FireCooldown, Health, KillCount, SafeTime},
+    demo::{Options, is_scripted},
     flow::{HeldFromMenu, Screen, part_of_run},
     ground::Ground,
     items::Inventory,
@@ -29,22 +29,47 @@ const MOUSE_SENSITIVITY: f32 = 0.0025;
 /// How much the view widens with speed, in degrees.
 const SPEED_VIEW: f32 = 18.0;
 
-#[derive(Component)]
+/// How far apart players start.
+const ELBOW_ROOM: f32 = 2.0;
+/// From the feet up to where the camera turns around.
+const HEAD: Vec3 = Vec3::new(0.0, 1.7, 0.0);
+
+/// Everyone in the Run, with all that is their own.
+#[derive(Component, Default)]
+#[require(
+    Look,
+    Intent,
+    Velocity,
+    Skating,
+    Health = Health::full(100.0),
+    SafeTime,
+    FireCooldown,
+    KillCount,
+    Inventory,
+    Transform,
+    Visibility
+)]
 pub struct Player;
 
-/// The visible part of the player, which leans without affecting aim or collision.
+/// The one player controlled on this computer, who the camera and HUD follow.
 #[derive(Component)]
-struct Body;
+#[require(Player)]
+pub struct LocalPlayer;
 
-/// Points where the player is going, while the rest faces where they aim.
+/// The visible parts of a player.
 #[derive(Component)]
-struct Legs;
+struct Figure {
+    /// Leans without affecting aim or collision.
+    body: Entity,
+    /// Point where the player is going, while the rest faces where they aim.
+    legs: Entity,
+}
 
 #[derive(Component, Default)]
 pub struct Velocity(pub Vec3);
 
-/// What the player wants to do this frame. The demo mode writes this instead of the keyboard.
-#[derive(Resource, Default)]
+/// What a player wants to do this frame. The demo mode writes this instead of the keyboard.
+#[derive(Component, Default)]
 pub struct Intent {
     /// x is right, y is forward, relative to the camera.
     pub movement: Vec2,
@@ -52,11 +77,14 @@ pub struct Intent {
     pub fire: bool,
 }
 
-/// Where the camera looks, which is also where the player aims.
-#[derive(Resource)]
+/// Where a player looks, which is also where they aim.
+#[derive(Component)]
 pub struct Look {
     pub yaw: f32,
     pub pitch: f32,
+    /// Where they look from: their camera. Only their own computer knows where walls and
+    /// speed have moved it, and shots have to land under the crosshair they see.
+    pub eye: Vec3,
 }
 
 impl Default for Look {
@@ -64,6 +92,7 @@ impl Default for Look {
         Self {
             yaw: 0.0,
             pitch: -0.15,
+            eye: START + HEAD,
         }
     }
 }
@@ -90,49 +119,49 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-fn spawn_player(
+fn spawn_players(
     mut commands: Commands,
-    mut look: ResMut<Look>,
+    options: Res<Options>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ToonMaterial>>,
 ) {
-    *look = Look::default();
     let mut dress = |parts: Vec<Part>| {
         let paint = |part: Part| {
             let material = MeshMaterial3d(materials.add(toon(part.color)));
             (Mesh3d(meshes.add(part.mesh)), material, part.transform)
         };
-        parts.into_iter().map(paint).collect::<Vec<_>>()
+        parts.into_iter().map(paint).collect()
     };
-    let (upper, lower) = (dress(skater::body()), dress(skater::legs()));
+    let (upper, lower): (Vec<_>, Vec<_>) = (dress(skater::body()), dress(skater::legs()));
 
-    let body = commands
-        .spawn((Body, Transform::default(), Visibility::default()))
-        .with_children(|body| {
-            for part in upper {
-                body.spawn(part);
-            }
-            body.spawn((Legs, Transform::default(), Visibility::default()))
-                .with_children(|legs| {
-                    for part in lower {
-                        legs.spawn(part);
-                    }
-                });
-        })
-        .id();
-    commands
-        .spawn((
+    for index in 0..=options.idle {
+        let mut group = |parts: &[(Mesh3d, MeshMaterial3d<ToonMaterial>, Transform)]| {
+            let mut group = commands.spawn((Transform::default(), Visibility::default()));
+            group.with_children(|group| {
+                for part in parts {
+                    group.spawn(part.clone());
+                }
+            });
+            group.id()
+        };
+        let (body, legs) = (group(&upper), group(&lower));
+        commands.entity(body).add_child(legs);
+        let mut player = commands.spawn((
             Player,
+            Figure { body, legs },
             part_of_run(),
-            Velocity::default(),
-            Skating::default(),
-            Health::full(100.0),
-            FireCooldown::default(),
-            Inventory::default(),
-            Transform::from_translation(START),
-            Visibility::default(),
-        ))
-        .add_child(body);
+            Transform::from_translation(start(index)),
+        ));
+        player.add_child(body);
+        if index == 0 {
+            player.insert(LocalPlayer);
+        }
+    }
+}
+
+/// Where each player starts, next to each other.
+fn start(index: usize) -> Vec3 {
+    START + Vec3::X * ELBOW_ROOM * index as f32
 }
 
 fn read_input(
@@ -141,9 +170,9 @@ fn read_input(
     mouse: Res<AccumulatedMouseMotion>,
     settings: Res<Settings>,
     held: Res<HeldFromMenu>,
-    mut look: ResMut<Look>,
-    mut intent: ResMut<Intent>,
+    player: Single<(&mut Look, &mut Intent), With<LocalPlayer>>,
 ) {
+    let (mut look, mut intent) = player.into_inner();
     let mut turn = mouse.delta * MOUSE_SENSITIVITY * settings.get(Setting::MouseSensitivity);
     if settings.is_on(Setting::InvertLook) {
         turn.y = -turn.y;
@@ -162,7 +191,7 @@ fn read_input(
     intent.fire = buttons.pressed(MouseButton::Left) && !held.fire;
 }
 
-/// The player's collision shape, built once.
+/// A player's collision shape, built once.
 struct Shape(Collider);
 
 impl Default for Shape {
@@ -171,60 +200,85 @@ impl Default for Shape {
     }
 }
 
-fn move_player(
+fn move_players(
     time: Res<Time>,
-    intent: Res<Intent>,
-    look: Res<Look>,
     ground: Ground,
     shape: Local<Shape>,
-    player: Single<(&mut Transform, &mut Velocity, &mut Skating), With<Player>>,
+    mut players: Query<
+        (
+            &mut Transform,
+            &mut Velocity,
+            &mut Skating,
+            &Look,
+            &Intent,
+            Has<Downed>,
+        ),
+        With<Player>,
+    >,
 ) {
-    let (mut transform, mut velocity, mut skating) = player.into_inner();
-    let facing = Quat::from_rotation_y(look.yaw);
-    let wish = facing * Vec3::new(intent.movement.x, 0.0, -intent.movement.y);
-    skating.advance(
-        &ground,
-        &shape.0,
-        &mut transform.translation,
-        &mut velocity.0,
-        Controls {
+    for (mut transform, mut velocity, mut skating, look, intent, downed) in &mut players {
+        let facing = Quat::from_rotation_y(look.yaw);
+        let wish = facing * Vec3::new(intent.movement.x, 0.0, -intent.movement.y);
+        let mut controls = Controls {
             wish: wish.clamp_length_max(1.0),
             jump: intent.jump,
-        },
-        time.delta_secs(),
-    );
-    transform.rotation = facing;
-
-    if transform.translation.y < -15.0 {
-        transform.translation = START;
-        velocity.0 = Vec3::ZERO;
+        };
+        let mut feet = transform.translation;
+        if downed {
+            // Lying there, they still fall and slide, but without a say in it.
+            controls = Controls {
+                wish: Vec3::ZERO,
+                jump: false,
+            };
+            feet -= Downed::LIFT;
+        } else {
+            transform.rotation = facing;
+        }
+        skating.advance(
+            &ground,
+            &shape.0,
+            &mut feet,
+            &mut velocity.0,
+            controls,
+            time.delta_secs(),
+        );
+        if feet.y < -15.0 {
+            feet = START;
+            velocity.0 = Vec3::ZERO;
+        }
+        transform.translation = match downed {
+            true => feet + Downed::LIFT,
+            false => feet,
+        };
     }
 }
 
 /// Lean with slopes and away from walls, and point the legs where they're going.
 fn pose(
     time: Res<Time>,
-    player: Single<(&Transform, &Velocity, &Skating), With<Player>>,
-    body: Single<&mut Transform, (With<Body>, Without<Player>)>,
-    legs: Single<&mut Transform, (With<Legs>, Without<Body>, Without<Player>)>,
+    players: Query<(&Transform, &Velocity, &Skating, &Figure), Without<Downed>>,
+    mut parts: Query<&mut Transform, Without<Figure>>,
 ) {
-    let (player, velocity, skating) = *player;
     let blend = 1.0 - (-12.0 * time.delta_secs()).exp();
-    let up = match skating.surface {
-        Surface::Air => Vec3::Y,
-        Surface::Floor(normal) => normal + velocity.0.with_y(0.0) * 0.012,
-        Surface::Wall(normal) => Vec3::Y + normal * 0.6,
-    };
-    let to_local = player.rotation.inverse();
-    let lean = Quat::from_rotation_arc(Vec3::Y, (to_local * up).normalize());
-    let mut body = body.into_inner();
-    body.rotation = body.rotation.slerp(lean, blend);
+    for (player, velocity, skating, figure) in &players {
+        let up = match skating.surface {
+            Surface::Air => Vec3::Y,
+            Surface::Floor(normal) => normal + velocity.0.with_y(0.0) * 0.012,
+            Surface::Wall(normal) => Vec3::Y + normal * 0.6,
+        };
+        let to_local = player.rotation.inverse();
+        let lean = Quat::from_rotation_arc(Vec3::Y, (to_local * up).normalize());
+        if let Ok(mut body) = parts.get_mut(figure.body) {
+            body.rotation = body.rotation.slerp(lean, blend);
+        }
 
-    let heading = to_local * velocity.0;
-    if heading.xz().length() > 1.0 {
-        let turn = Quat::from_rotation_y((-heading.x).atan2(-heading.z));
-        let mut legs = legs.into_inner();
-        legs.rotation = legs.rotation.slerp(turn, blend);
+        let heading = to_local * velocity.0;
+        if heading.xz().length() > 1.0
+            && let Ok(mut legs) = parts.get_mut(figure.legs)
+        {
+            let turn = Quat::from_rotation_y((-heading.x).atan2(-heading.z));
+            legs.rotation = legs.rotation.slerp(turn, blend);
+        }
     }
 }
 
@@ -251,13 +305,12 @@ impl Default for Rig {
 /// Swap shoulders to stay out of walls, and widen and tilt the view with speed.
 fn steady_camera(
     time: Res<Time>,
-    look: Res<Look>,
     settings: Res<Settings>,
     mut rig: ResMut<Rig>,
-    player: Single<(&Velocity, &Skating), With<Player>>,
+    player: Single<(&Look, &Velocity, &Skating), With<LocalPlayer>>,
     mut projection: Single<&mut Projection, With<Camera3d>>,
 ) {
-    let (velocity, skating) = *player;
+    let (look, velocity, skating) = *player;
     let right = look.rotation() * Vec3::X;
     // Above zero when riding a wall on the left, below zero when it's on the right.
     let wall = match skating.surface {
@@ -282,36 +335,35 @@ fn steady_camera(
 }
 
 pub fn follow_player(
-    look: Res<Look>,
     rig: Option<Res<Rig>>,
     ground: Ground,
-    player: Single<&Transform, With<Player>>,
-    mut camera: Single<&mut Transform, (With<Camera3d>, Without<Player>)>,
+    player: Single<(&Transform, &mut Look), With<LocalPlayer>>,
+    mut camera: Single<&mut Transform, (With<Camera3d>, Without<LocalPlayer>)>,
 ) {
+    let (player, mut look) = player.into_inner();
     let (shoulder, tilt) = rig.map_or((1.0, 0.0), |rig| (rig.shoulder, rig.tilt));
     let rotation = look.rotation();
-    let head = player.translation + Vec3::Y * 1.7;
+    let head = player.translation + HEAD;
     let offset = rotation * Vec3::new(0.9 * shoulder, 0.5, 5.5);
     let (direction, length) = (offset.normalize(), offset.length());
     // Pull in when a wall is in the way.
     let distance = (ground.ray(head, direction, length + 0.3) - 0.3).max(0.6);
     camera.translation = head + direction * distance;
     camera.rotation = rotation * Quat::from_rotation_z(tilt);
+    look.eye = camera.translation;
 }
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Intent>()
-        .init_resource::<Look>()
-        .init_resource::<Rig>()
+    app.init_resource::<Rig>()
         .add_systems(Startup, spawn_camera)
-        .add_systems(OnEnter(GameState::Playing), spawn_player)
+        .add_systems(OnEnter(GameState::Playing), spawn_players)
         .add_systems(
             Update,
             (
                 read_input
                     .in_set(Step::Input)
                     .run_if(in_state(Screen::Playing).and_then(not(is_scripted))),
-                move_player.in_set(Step::Move),
+                move_players.in_set(Step::Move),
                 (
                     pose.run_if(in_state(GameState::Playing)),
                     steady_camera,
@@ -346,19 +398,13 @@ mod tests {
             velocity: Vec3,
         ) -> Self {
             let mut app = testing::app(fps, colliders);
-            app.init_resource::<Intent>()
-                .insert_resource(Look {
-                    yaw: 0.0,
-                    pitch: 0.0,
-                })
-                .add_systems(Update, move_player);
+            app.add_systems(Update, move_players);
             let player = app
                 .world_mut()
                 .spawn((
                     Player,
                     Transform::from_translation(position),
                     Velocity(velocity),
-                    Skating::default(),
                 ))
                 .id();
             Self { app, player, fps }
@@ -370,7 +416,7 @@ mod tests {
 
         /// Hold these controls for a while. Forward is -z and right is +x.
         fn hold(&mut self, movement: Vec2, jump: bool, seconds: f32) {
-            *self.app.world_mut().resource_mut::<Intent>() = Intent {
+            *self.app.world_mut().get_mut(self.player).unwrap() = Intent {
                 movement,
                 jump,
                 fire: false,
@@ -540,7 +586,8 @@ mod tests {
         let mut ride = Ride::playground(playground::START, Vec3::ZERO);
         for _ in 0..240 {
             let movement = Vec2::new(rng.range(-1.0, 1.0), rng.range(-0.4, 1.0));
-            ride.app.world_mut().resource_mut::<Look>().yaw += rng.range(-1.2, 1.2);
+            let mut look = ride.app.world_mut().get_mut::<Look>(ride.player).unwrap();
+            look.yaw += rng.range(-1.2, 1.2);
             ride.hold(movement.normalize_or_zero(), rng.chance(0.6), 0.25);
             let at = ride.position();
             let limit = playground::HALF_SIZE + 0.1;
@@ -567,21 +614,22 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<Intent>()
             .init_resource::<Settings>()
             .init_resource::<HeldFromMenu>()
             .insert_resource(AccumulatedMouseMotion {
                 delta: Vec2::new(100.0, 40.0),
             })
             .add_systems(Update, read_input);
+        let player = app.world_mut().spawn(LocalPlayer).id();
         let mut turn = |settings: Settings| {
             app.insert_resource(settings);
-            app.insert_resource(Look {
+            app.world_mut().entity_mut(player).insert(Look {
                 yaw: 0.0,
                 pitch: 0.0,
+                ..default()
             });
             app.update();
-            let look = app.world().resource::<Look>();
+            let look = app.world().get::<Look>(player).unwrap();
             Vec2::new(look.yaw, look.pitch)
         };
 
@@ -602,10 +650,9 @@ mod tests {
         app.init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<Intent>()
-            .init_resource::<Look>()
             .init_resource::<Settings>()
             .add_systems(Update, read_input);
+        let player = app.world_mut().spawn(LocalPlayer).id();
         let world = app.world_mut();
         let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::Space);
@@ -617,8 +664,103 @@ mod tests {
                 fire: held,
             });
             app.update();
-            let intent = app.world().resource::<Intent>();
+            let intent = app.world().get::<Intent>(player).unwrap();
             assert_eq!((intent.jump, intent.fire), (!held, !held));
         }
+    }
+
+    #[test]
+    fn everyone_skates_their_own_way() {
+        let mut ride = Ride::start(60.0, open_floor(), Vec3::Y * 0.02, Vec3::ZERO);
+        let place = Transform::from_xyz(3.0, 0.02, 0.0);
+        let world = ride.app.world_mut();
+        let turned = Look {
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..default()
+        };
+        let other = world.spawn((Player, place, turned)).id();
+        ride.hold(Vec2::Y, false, 1.0);
+        let at = |ride: &Ride| {
+            ride.app
+                .world()
+                .get::<Transform>(other)
+                .unwrap()
+                .translation
+        };
+        assert!(ride.position().z < -3.0);
+        assert!((at(&ride) - place.translation).length() < 0.1, "idle");
+
+        let world = ride.app.world_mut();
+        world.get_mut::<Intent>(other).unwrap().movement = Vec2::Y;
+        ride.hold(Vec2::ZERO, false, 1.0);
+        let moved = at(&ride) - place.translation;
+        assert!(moved.x < -3.0 && moved.z.abs() < 0.1, "their way: {moved}");
+    }
+
+    #[test]
+    fn a_downed_player_falls_and_lies_still() {
+        let mut ride = Ride::start(60.0, open_floor(), Vec3::Y * 4.0, Vec3::ZERO);
+        ride.app.world_mut().entity_mut(ride.player).insert(Downed);
+        ride.hold(Vec2::Y, true, 2.0);
+        assert!(ride.position().distance(Downed::LIFT) < 0.05);
+    }
+
+    #[test]
+    fn an_option_adds_idle_players_next_to_you() {
+        let players = |args: &[&str]| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<ToonMaterial>()
+                .insert_resource(Options::from_args(args.iter().map(|arg| arg.to_string())))
+                .add_systems(Startup, spawn_players);
+            app.update();
+            let world = app.world_mut();
+            let mut players =
+                world.query_filtered::<(&Transform, Has<LocalPlayer>), With<Player>>();
+            let mut players: Vec<_> = players
+                .iter(world)
+                .map(|(place, local)| (place.translation, local))
+                .collect();
+            players.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+            players
+        };
+        assert_eq!(players(&[]), [(START, true)]);
+        let beside = START + Vec3::X * ELBOW_ROOM;
+        assert_eq!(players(&["--idle", "1"]), [(START, true), (beside, false)]);
+    }
+
+    #[test]
+    fn the_camera_and_keys_belong_to_the_player_on_this_computer() {
+        let mut app = testing::app(60.0, []);
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::KeyW);
+        app.insert_resource(keys)
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<Settings>()
+            .init_resource::<HeldFromMenu>()
+            .insert_resource(AccumulatedMouseMotion {
+                delta: Vec2::new(100.0, 0.0),
+            })
+            .add_systems(Update, (read_input, follow_player).chain());
+        let world = app.world_mut();
+        let other = world.spawn((Player, Transform::from_xyz(-50.0, 0.0, 0.0)));
+        let other = other.id();
+        let you = world.spawn((LocalPlayer, Transform::from_xyz(50.0, 0.0, 0.0)));
+        let you = you.id();
+        let camera = (Camera3d::default(), Transform::default());
+        let camera = world.spawn(camera).id();
+        app.update();
+
+        let world = app.world();
+        let eye = world.get::<Transform>(camera).unwrap().translation;
+        assert!(eye.distance(Vec3::X * 50.0) < 7.0, "camera at {eye}");
+        let of = |player| {
+            let look = world.get::<Look>(player).unwrap();
+            let intent = world.get::<Intent>(player).unwrap();
+            (look.yaw != 0.0, look.eye == eye, intent.movement)
+        };
+        assert_eq!(of(you), (true, true, Vec2::Y));
+        assert_eq!(of(other), (false, false, Vec2::ZERO));
     }
 }

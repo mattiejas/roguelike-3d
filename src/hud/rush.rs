@@ -9,7 +9,7 @@ use bevy::{
 
 use super::approach;
 use crate::{
-    player::{Player, Velocity},
+    player::{LocalPlayer, Velocity},
     settings::{Setting, Settings},
     skate::CRUISE,
     theme::{INK, PAPER},
@@ -91,7 +91,7 @@ pub fn build(hud: &mut ChildSpawnerCommands, materials: &mut Assets<RushMaterial
 pub fn update(
     time: Res<Time>,
     settings: Res<Settings>,
-    velocity: Single<&Velocity, With<Player>>,
+    velocity: Single<&Velocity, With<LocalPlayer>>,
     rush: Single<(&mut Rush, &MaterialNode<RushMaterial>, &mut Visibility)>,
     mut materials: ResMut<Assets<RushMaterial>>,
 ) {
@@ -152,7 +152,8 @@ mod tests {
             .init_resource::<Settings>()
             .init_resource::<Assets<RushMaterial>>()
             .add_systems(Update, update);
-        app.world_mut().spawn((Player, Velocity(Vec3::X * 30.0)));
+        app.world_mut()
+            .spawn((LocalPlayer, Velocity(Vec3::X * 30.0)));
         let start = |mut commands: Commands, mut materials: ResMut<Assets<RushMaterial>>| {
             let hud = commands.spawn_empty().id();
             commands
