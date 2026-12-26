@@ -72,19 +72,24 @@ pub fn build(centre: &mut ChildSpawnerCommands, theme: &Theme) {
 }
 
 /// Where something is around the player: 0 is straight ahead, a quarter turn is on the right.
-fn direction(player: Vec3, yaw: f32, to: Vec3) -> f32 {
+pub(super) fn direction(player: Vec3, yaw: f32, to: Vec3) -> f32 {
     let local = Quat::from_rotation_y(-yaw) * (to - player);
     local.x.atan2(-local.z)
 }
 
 /// Where the warning goes, from the crosshair.
-fn beside_crosshair(direction: f32) -> Vec2 {
+pub(super) fn beside_crosshair(direction: f32) -> Vec2 {
     let angle = direction.clamp(-WARNING_LIMIT, WARNING_LIMIT);
     WARNING_AWAY * Vec2::new(angle.sin(), -angle.cos())
 }
 
 /// Whether any part of a ball is inside the picture.
-fn sees(eye: &Transform, view: &PerspectiveProjection, middle: Vec3, radius: f32) -> bool {
+pub(super) fn sees(
+    eye: &Transform,
+    view: &PerspectiveProjection,
+    middle: Vec3,
+    radius: f32,
+) -> bool {
     let local = eye.rotation.inverse() * (middle - eye.translation);
     let ahead = -local.z;
     // How far the middle is past an edge of the picture, measured square to that edge.
