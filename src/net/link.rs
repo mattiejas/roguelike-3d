@@ -36,6 +36,8 @@ const PROTOCOL: u64 = 0x524f_4755_4533_4421;
 const ROOM_AT_THE_DOOR: usize = 4;
 /// A joiner who hears nothing from the Host for this long takes the connection for lost.
 const QUIET: f32 = 6.0;
+/// The most that a single frame adds to that.
+const LONGEST_FRAME: f32 = 0.25;
 /// A joiner pretends its clock is this far ahead. The Host goes by its own clock to refuse
 /// connections that were asked for too long ago, which would keep out a joiner whose clock is
 /// a few minutes behind.
@@ -120,7 +122,11 @@ fn open(
         Role::Host => match host(port, &channels) {
             Ok((server, transport)) => {
                 let port = transport.addresses().first().map_or(port, SocketAddr::port);
-                info!("Hosting a Run on UDP port {port}");
+                let password = match options.password.is_empty() {
+                    true => "without",
+                    false => "with",
+                };
+                info!("Hosting a Run on UDP port {port}, {password} a password");
                 commands.insert_resource(server);
                 commands.insert_resource(transport);
                 return;
@@ -243,7 +249,8 @@ fn mind_the_silence(
         silence.0 = 0.0;
         return;
     }
-    silence.0 += time.delta_secs();
+    // One long frame of our own is no silence: whatever arrived in it is only being read now.
+    silence.0 += time.delta_secs().min(LONGEST_FRAME);
     if silence.0 > QUIET {
         ended.0.get_or_insert(Ending::Lost);
         flow.go(Go::Title);

@@ -18,10 +18,13 @@ const BEHIND: f64 = 0.1;
 const GUESS: f64 = 0.25;
 /// How fast what is left of a correction fades, per second.
 const SETTLE: f32 = 10.0;
-/// Further than this is no correction but a Skater who was put somewhere else, shown at once.
+/// Further than this from where their speed can have taken them, a Skater was put somewhere
+/// else. That is no correction, and is shown at once.
 const PUT_ELSEWHERE: f32 = 6.0;
 /// Seconds of poses to keep.
 const KEEP: f64 = 1.0;
+/// And never more poses than this, whatever clock they claim to be from.
+const MOST_KEPT: usize = 128;
 /// How fast to believe that the news now takes longer, in seconds per second.
 const GIVE: f64 = 0.02;
 
@@ -35,12 +38,34 @@ pub struct Smoothing {
     heard_at: f64,
     /// What is left of the corrections, which fades.
     slip: Vec3,
+    /// The last pose whose jumps and leaps were passed on by [`Self::rise`].
+    counted: Option<Counted>,
+}
+
+#[derive(Clone, Copy)]
+struct Counted {
+    at: f64,
+    jumps: u32,
+    leaps: u32,
+}
+
+/// How far apart two poses can be without the Skater having been put elsewhere in between.
+fn reach(from: &Pose, to: &Pose) -> f32 {
+    let speed = from.velocity.length().max(to.velocity.length());
+    PUT_ELSEWHERE + speed * (to.at - from.at) as f32
 }
 
 impl Smoothing {
     /// Take in a pose that arrived at `now` on our own clock.
     pub fn hear(&mut self, pose: Pose, now: f64) {
         let before = self.aim(now);
+        // How far off a guess can have been, by the news on either side of this.
+        let later = self.poses.partition_point(|known| known.at < pose.at);
+        let previous = later.checked_sub(1).map(|earlier| self.poses[earlier]);
+        let next = self.poses.get(later).copied().unwrap_or(pose);
+        let most = previous.map_or(PUT_ELSEWHERE, |previous| {
+            reach(&previous, &pose).max(reach(&previous, &next))
+        });
 
         let sample = pose.at - now;
         self.lead = Some(match self.lead {
@@ -48,7 +73,6 @@ impl Smoothing {
             None => sample,
         });
         self.heard_at = now;
-        let later = self.poses.partition_point(|known| known.at < pose.at);
         if self
             .poses
             .get(later)
@@ -57,7 +81,9 @@ impl Smoothing {
             self.poses.insert(later, pose);
         }
         let newest = self.poses.back().map_or(pose.at, |pose| pose.at);
-        while self.poses.front().is_some_and(|old| old.at < newest - KEEP) {
+        while self.poses.front().is_some_and(|old| old.at < newest - KEEP)
+            || self.poses.len() > MOST_KEPT
+        {
             self.poses.pop_front();
         }
 
@@ -66,10 +92,34 @@ impl Smoothing {
         let (Some(before), Some(after)) = (before, self.aim(now)) else {
             return;
         };
-        self.slip += before.position - after.position;
-        if self.slip.length() > PUT_ELSEWHERE {
-            self.slip = Vec3::ZERO;
+        let correction = before.position - after.position;
+        self.slip = match correction.length() > most {
+            true => Vec3::ZERO,
+            false => self.slip + correction,
+        };
+    }
+
+    /// How many jumps and leaps they made since the last time this was asked, up to the moment
+    /// they are shown at. What they did before they were first heard of doesn't count, and
+    /// neither does starting again from nothing.
+    pub fn rise(&mut self, now: f64) -> (u32, u32) {
+        let then = now + self.lead.unwrap_or_default() - BEHIND;
+        let (mut jumps, mut leaps) = (0u32, 0u32);
+        for pose in self.poses.iter().take_while(|pose| pose.at <= then) {
+            if let Some(counted) = self.counted {
+                if pose.at <= counted.at {
+                    continue;
+                }
+                jumps = jumps.saturating_add(pose.jumps.saturating_sub(counted.jumps));
+                leaps = leaps.saturating_add(pose.leaps.saturating_sub(counted.leaps));
+            }
+            self.counted = Some(Counted {
+                at: pose.at,
+                jumps: pose.jumps,
+                leaps: pose.leaps,
+            });
         }
+        (jumps, leaps)
     }
 
     /// Where to show them at `now`, `seconds` after the last time. Nothing until the first pose.
@@ -89,11 +139,21 @@ impl Smoothing {
             return Some(*first);
         }
         if then >= last.at {
-            return Some(last.carried_on((then - last.at).min(GUESS) as f32));
+            let ahead = then - last.at;
+            let guess = last.carried_on(ahead.min(GUESS) as f32);
+            if ahead < GUESS {
+                return Some(guess);
+            }
+            // Cut off. They wait there, and don't go on shooting until they are heard again.
+            return Some(Pose {
+                velocity: Vec3::ZERO,
+                fire: false,
+                ..guess
+            });
         }
         let next = self.poses.partition_point(|pose| pose.at <= then);
         let (from, to) = (self.poses[next - 1], self.poses[next]);
-        if from.position.distance(to.position) > PUT_ELSEWHERE {
+        if from.position.distance(to.position) > reach(&from, &to) {
             return Some(from);
         }
         let along = (then - from.at) / (to.at - from.at);
@@ -216,6 +276,83 @@ mod tests {
         assert!((carried - most).abs() < 0.01, "carried on for {carried} m");
         let later = smoothing.show(60.0, 1.0).unwrap().position;
         assert!(later.distance(stopped) < 1e-3);
+
+        // Nor do they go on shooting, or sound as if they were still skating.
+        let mut smoothing = Smoothing::default();
+        let shooting = Pose {
+            fire: true,
+            ..lap(AHEAD)
+        };
+        smoothing.hear(shooting, 0.0);
+        let soon = smoothing.show(BEHIND + 0.5 * GUESS, 0.0).unwrap();
+        assert!(soon.fire && soon.velocity == shooting.velocity);
+        let later = smoothing.show(BEHIND + 1.1 * GUESS, 0.0).unwrap();
+        assert!(!later.fire && later.velocity == Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_gap_in_the_news_never_makes_a_fast_skater_jump() {
+        for (speed, gap) in [(24.0, 0.25), (30.0, 0.3), (30.0, 0.5), (30.0, 0.8)] {
+            let mut smoothing = Smoothing::default();
+            let mut seen = Vec::new();
+            for frame in 0..180 {
+                let now = frame as f64 * FRAME;
+                if !(1.0..1.0 + gap).contains(&now) {
+                    let pose = Pose {
+                        at: now + AHEAD,
+                        position: Vec3::X * speed * now as f32,
+                        velocity: Vec3::X * speed,
+                        ..default()
+                    };
+                    smoothing.hear(pose, now);
+                }
+                seen.push(smoothing.show(now, FRAME as f32).unwrap().position.x);
+            }
+            let steps = || seen.windows(2).map(|pair| pair[1] - pair[0]);
+            let (least, most) = (
+                steps().fold(f32::MAX, f32::min),
+                steps().fold(f32::MIN, f32::max),
+            );
+            let case = format!("{speed} m/s, {gap} s: steps from {least} to {most}");
+            assert!(least > -1e-3, "never backwards. {case}");
+            // What went wrong during the gap fades by a sixth each frame.
+            let wrong = speed * (gap - GUESS).max(0.0) as f32;
+            assert!(most < speed * FRAME as f32 * 1.1 + wrong / 6.0, "{case}");
+            let there = speed * (179.0 * FRAME - BEHIND) as f32;
+            assert!((seen[179] - there).abs() < 0.1, "catches up. {case}");
+        }
+    }
+
+    #[test]
+    fn every_jump_counts_once_and_only_from_when_they_are_first_heard() {
+        let mut smoothing = Smoothing::default();
+        let mut hear = |at: f64, jumps, leaps| {
+            let pose = Pose {
+                at,
+                jumps,
+                leaps,
+                ..default()
+            };
+            smoothing.hear(pose, at);
+            smoothing.rise(at + BEHIND)
+        };
+        assert_eq!(hear(1.0, 20, 7), (0, 0), "what came before is no news");
+        assert_eq!(hear(1.1, 20, 7), (0, 0));
+        assert_eq!(hear(1.2, 22, 8), (2, 1));
+        assert_eq!(hear(1.15, 21, 7), (0, 0), "too late to count");
+        assert_eq!(hear(1.3, 0, 0), (0, 0), "starting again");
+        assert_eq!(hear(1.4, 1, 0), (1, 0));
+    }
+
+    #[test]
+    fn only_so_many_poses_are_kept() {
+        let mut smoothing = Smoothing::default();
+        for step in 0..1000 {
+            smoothing.hear(lap(AHEAD + step as f64 * 1e-6), 0.0);
+        }
+        assert_eq!(smoothing.poses.len(), MOST_KEPT);
+        let newest = smoothing.poses.back().unwrap().at;
+        assert_eq!(newest, AHEAD + 999.0 * 1e-6);
     }
 
     #[test]

@@ -81,6 +81,10 @@ pub struct Joiner {
 #[derive(Component)]
 struct AtTheDoor(f32);
 
+/// On the Host: a connection that heard why not. It gets no second guess, only the time to hear.
+#[derive(Component)]
+struct ShownOut;
+
 /// On the Host: the connection that steers this Skater.
 #[derive(Component)]
 pub struct SteeredBy(pub Entity);
@@ -116,11 +120,12 @@ fn answer(
     pass: Res<Pass>,
     protocol: Res<ProtocolHash>,
     joiners: Query<&Joiner>,
+    refused: Query<(), With<ShownOut>>,
 ) {
     let Some(client) = join.client_id.entity() else {
         return;
     };
-    if joiners.contains(client) {
+    if joiners.contains(client) || refused.contains(client) {
         return;
     }
     let taken = |seat: &u8| joiners.iter().any(|joiner| joiner.seat == *seat);
@@ -147,6 +152,7 @@ fn answer(
     };
     if let Answer::Refused(why) = &answer {
         info!("Someone was not let into the Run: {why:?}");
+        commands.entity(client).insert(ShownOut);
     }
     commands.server_trigger(ToClients {
         targets: SendTargets::Single(join.client_id),
@@ -211,8 +217,12 @@ fn seat_players(
     }
 }
 
+/// When a joiner asks.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Asking;
+
 /// A joiner asks to be let in as soon as there is a connection.
-fn ask(mut commands: Commands, pass: Res<Pass>, protocol: Res<ProtocolHash>) {
+pub(super) fn ask(mut commands: Commands, pass: Res<Pass>, protocol: Res<ProtocolHash>) {
     commands.client_trigger(Join {
         version: pass.version.clone(),
         protocol: *protocol,
@@ -313,7 +323,7 @@ pub fn plugin(app: &mut App) {
         .add_observer(hear_answer)
         .add_systems(
             OnEnter(ClientState::Connected),
-            ask.run_if(super::has_joined),
+            ask.in_set(Asking).run_if(super::has_joined),
         )
         .add_systems(
             PreUpdate,

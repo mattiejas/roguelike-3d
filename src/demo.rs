@@ -64,10 +64,20 @@ impl Options {
                 "--swarm" => options.swarm = number(),
                 "--idle" => options.idle = number(),
                 "--host" => options.host = true,
-                "--join" => options.join = args.next(),
+                "--join" => {
+                    options.join = args.next();
+                    if options.join.is_none() {
+                        eprintln!("--join needs the address of the Host. Playing solo");
+                    }
+                }
                 "--password" => options.password = args.next().unwrap_or_default(),
                 "--name" => options.name = args.next().unwrap_or_default(),
-                "--port" => options.port = args.next().and_then(|port| port.parse().ok()),
+                "--port" => {
+                    options.port = args.next().and_then(|port| port.parse().ok());
+                    if options.port.is_none() {
+                        eprintln!("--port needs a number up to 65535. Using the usual port");
+                    }
+                }
                 "--lag" => options.lag = number() as u32,
                 other => eprintln!("Ignoring unknown option {other}"),
             }

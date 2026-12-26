@@ -23,6 +23,11 @@ use crate::{
 /// The most poses a computer sends about its Skater each second.
 const POSES_PER_SECOND: f32 = 60.0;
 
+/// The limits of a pose that is believed: metres or radians, metres per second, and seconds.
+const FURTHEST: f32 = 10_000.0;
+const FASTEST: f32 = 1_000.0;
+const FURTHEST_TIME: f64 = 1e12;
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {
     /// When, in seconds on the clock of the computer that steers this Skater.
@@ -94,18 +99,23 @@ impl Pose {
         }
     }
 
-    /// Whether it can be shown. A broken pose from one computer shouldn't break the others.
+    /// Whether it can be shown. A broken pose from one computer shouldn't break the others, and
+    /// numbers that are merely huge break the sums made with them.
     fn makes_sense(&self) -> bool {
-        let vectors = [self.position, self.velocity, self.eye];
+        // Not a number is not within anything either.
+        let within = |vector: Vec3, most: f32| vector.to_array().iter().all(|it| it.abs() <= most);
         let normal = match self.on {
             On::Air => Vec3::Y,
             On::Floor(normal) | On::Wall(normal) => normal,
         };
-        self.at.is_finite()
-            && vectors.into_iter().all(Vec3::is_finite)
-            && normal.is_finite()
-            && self.yaw.is_finite()
-            && self.pitch.is_finite()
+        self.at.abs() <= FURTHEST_TIME
+            && within(self.position, FURTHEST)
+            && within(self.eye, FURTHEST)
+            && within(self.velocity, FASTEST)
+            && within(normal, 2.0)
+            && (normal.length() - 1.0).abs() < 0.1
+            && self.yaw.abs() <= FURTHEST
+            && self.pitch.abs() <= FURTHEST
     }
 }
 
@@ -267,9 +277,9 @@ fn follow(
         place.rotation = Quat::from_rotation_y(pose.yaw);
         velocity.0 = pose.velocity;
         skating.surface = pose.on.into();
-        // Counted up only, so that nothing is heard twice.
-        skating.jumps = skating.jumps.max(pose.jumps);
-        skating.leaps = skating.leaps.max(pose.leaps);
+        let (jumps, leaps) = smoothing.rise(now);
+        skating.jumps = skating.jumps.saturating_add(jumps);
+        skating.leaps = skating.leaps.saturating_add(leaps);
         (look.yaw, look.pitch, look.eye) = (pose.yaw, pose.pitch, pose.eye);
         intent.fire = pose.fire;
     }
@@ -319,5 +329,38 @@ mod tests {
             ..default()
         };
         assert!(!endless.makes_sense());
+        let huge = Vec3::X * 3e38;
+        for broken in [
+            Pose {
+                position: huge,
+                velocity: huge,
+                ..default()
+            },
+            Pose {
+                eye: huge,
+                ..default()
+            },
+            Pose {
+                yaw: 3e38,
+                ..default()
+            },
+            Pose {
+                at: 1e300,
+                ..default()
+            },
+            Pose {
+                on: On::Floor(Vec3::ZERO),
+                ..default()
+            },
+        ] {
+            assert!(!broken.makes_sense(), "{broken:?}");
+        }
+        let fast_and_far = Pose {
+            position: Vec3::splat(-900.0),
+            velocity: Vec3::splat(60.0),
+            on: On::Wall(Vec3::NEG_X),
+            ..default()
+        };
+        assert!(fast_and_far.makes_sense());
     }
 }

@@ -66,6 +66,10 @@ IPv4 works.
 Everyone needs the same build of the game: built from the same source, or downloaded from the
 same page. The password is sent as it is, so don't use one that matters elsewhere.
 
+Someone who can reach the forwarded port may be able to crash the Host's game or keep friends
+out, without the password, because of faults in the network libraries. Host for friends, and
+close the port afterwards.
+
 Whoever leaves takes only their own Skater along. When the Host leaves, the Run ends for
 everyone. A menu doesn't stop a shared Run: your Skater rolls on without you. Slimes and Items
 aren't shared yet, so a shared Run has neither.

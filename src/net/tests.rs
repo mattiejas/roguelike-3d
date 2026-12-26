@@ -143,6 +143,18 @@ fn four_players_fit_and_a_fifth_is_refused() {
         let seat = joiner.world().get::<Seat>(own).unwrap().0;
         assert_eq!(seat as usize, index + 1, "everyone has a seat of their own");
     }
+
+    // Joiners see each other too, by way of the Host.
+    let start = own_place(joiners[0]);
+    hold(joiners[0], &[KeyCode::KeyW]);
+    frames(&mut host, &mut joiners, 90);
+    let there = own_place(joiners[0]);
+    for joiner in &mut joiners[1..3] {
+        let seen = place(joiner, 1);
+        assert!(seen.distance(there) < 3.0, "{seen} for {there}");
+        assert!(seen.distance(start) > 6.0, "{seen} from {start}");
+    }
+
     let fifth = &mut *joiners[3];
     assert_eq!(ended(fifth), Some(Ending::Full));
     assert_eq!(part(fifth), Role::Solo);
@@ -351,6 +363,46 @@ fn only_the_host_can_start_a_shared_run_again() {
     assert_eq!((seats(&mut host), seats(&mut joiner)), (2, 2));
     frames(&mut host, &mut [&mut joiner], 30);
     assert!(place(&mut host, 1).distance(player::start(1)) < 0.6);
+}
+
+#[test]
+fn jumps_are_counted_afresh_after_a_restart() {
+    let (mut host, mut joiner) = (computer(&[]), computer(&["--lag", "50"]));
+    share(&mut host, &mut [&mut joiner]);
+    let jump = |host: &mut App, joiner: &mut App| {
+        hold(joiner, &[KeyCode::Space]);
+        frames(host, &mut [joiner], 6);
+        hold(joiner, &[]);
+        frames(host, &mut [joiner], 90);
+    };
+    let heard = |host: &mut App| seated(host, 1, |skating: &Skating| skating.jumps);
+    frames(&mut host, &mut [&mut joiner], 30);
+    (0..3).for_each(|_| jump(&mut host, &mut joiner));
+    assert_eq!(heard(&mut host), 3);
+
+    go(&mut host, Go::Play);
+    frames(&mut host, &mut [&mut joiner], 60);
+    // Poses of the Skater from before were still on their way.
+    assert_eq!(heard(&mut host), 0);
+    jump(&mut host, &mut joiner);
+    assert_eq!(heard(&mut host), 1);
+}
+
+#[test]
+fn a_connection_gets_one_guess_at_the_password() {
+    let mut host = computer(&["--password", "skates"]);
+    // Right behind the wrong one, in the same frame, comes the right one.
+    let mut joiner = computer_with(&["--password", "boards"], |app| {
+        let better = |mut pass: ResMut<Pass>| pass.password = "skates".into();
+        app.add_systems(
+            OnEnter(ClientState::Connected),
+            (better, joining::ask).chain().after(joining::Asking),
+        );
+    });
+    share(&mut host, &mut [&mut joiner]);
+    frames(&mut host, &mut [&mut joiner], 10);
+    assert_eq!(ended(&joiner), Some(Ending::WrongPassword));
+    assert_eq!(players(&mut host).len(), 1);
 }
 
 #[test]
