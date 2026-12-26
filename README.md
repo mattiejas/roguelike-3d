@@ -77,7 +77,7 @@ and `%APPDATA%` on Windows.
 | `--ui <folder>` | Goes through every screen and HUD situation |
 
 Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by
-themselves within half a minute. They play sound at the default volume, and log how loud it got:
+themselves within a minute. They play sound at the default volume, and log how loud it got:
 above 1, it was limited to fit.
 
 GitHub builds and tests `main` on macOS and Windows after each merge. Pull requests don't start a

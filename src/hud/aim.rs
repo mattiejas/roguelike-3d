@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use super::{Fade, Since, approach};
 use crate::{
     combat::Hit,
-    enemy::{Enemy, RADIUS},
+    enemy::Enemy,
     player::{LocalPlayer, Look},
     theme::{DESIGN, Theme, area, heading},
 };
@@ -72,19 +72,24 @@ pub fn build(centre: &mut ChildSpawnerCommands, theme: &Theme) {
 }
 
 /// Where something is around the player: 0 is straight ahead, a quarter turn is on the right.
-fn direction(player: Vec3, yaw: f32, to: Vec3) -> f32 {
+pub(super) fn direction(player: Vec3, yaw: f32, to: Vec3) -> f32 {
     let local = Quat::from_rotation_y(-yaw) * (to - player);
     local.x.atan2(-local.z)
 }
 
 /// Where the warning goes, from the crosshair.
-fn beside_crosshair(direction: f32) -> Vec2 {
+pub(super) fn beside_crosshair(direction: f32) -> Vec2 {
     let angle = direction.clamp(-WARNING_LIMIT, WARNING_LIMIT);
     WARNING_AWAY * Vec2::new(angle.sin(), -angle.cos())
 }
 
 /// Whether any part of a ball is inside the picture.
-fn sees(eye: &Transform, view: &PerspectiveProjection, middle: Vec3, radius: f32) -> bool {
+pub(super) fn sees(
+    eye: &Transform,
+    view: &PerspectiveProjection,
+    middle: Vec3,
+    radius: f32,
+) -> bool {
     let local = eye.rotation.inverse() * (middle - eye.translation);
     let ahead = -local.z;
     // How far the middle is past an edge of the picture, measured square to that edge.
@@ -128,20 +133,18 @@ pub fn update(
     place.set_if_neq(UiTransform::from_scale(Vec2::splat(size)));
 
     let (eye, projection) = *camera;
-    let unseen = |at: &Transform| match projection {
-        Projection::Perspective(view) => {
-            !sees(eye, view, at.translation + Vec3::Y * RADIUS, RADIUS)
-        }
+    let unseen = |at: &Transform, enemy: &Enemy| match projection {
+        Projection::Perspective(view) => !sees(eye, view, enemy.centre(at), enemy.radius),
         _ => false,
     };
     let soonest = enemies
         .iter()
-        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy.strikes_in(you)?)))
-        .filter(|(_, at, _)| unseen(at))
-        .min_by(|a, b| a.2.total_cmp(&b.2));
+        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy, enemy.strikes_in(you)?)))
+        .filter(|(_, at, enemy, _)| unseen(at, enemy))
+        .min_by(|a, b| a.3.total_cmp(&b.3));
 
     let (mut warning, mut since, mut fade, mut place) = warning.into_inner();
-    let Some((slime, at, _)) = soonest else {
+    let Some((slime, at, ..)) = soonest else {
         warning.about = None;
         let left = approach(fade.0, 0.0, 0.1, 0.1, time.delta_secs());
         fade.set_if_neq(Fade(left));
@@ -167,6 +170,7 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enemy::RADIUS;
 
     #[test]
     fn a_warning_points_at_the_slime() {

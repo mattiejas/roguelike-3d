@@ -22,7 +22,7 @@ use bevy::{
 use crate::{
     GameState, Step,
     combat::{Blast, Health, KillCount},
-    enemy::{self, Enemy, Waves},
+    enemy::{Enemy, Waves},
     flow::{Flow, Go},
     items::{Inventory, Item, Pickup},
     player::{Intent, LocalPlayer, Look, Player, Velocity},
@@ -211,7 +211,7 @@ fn play(
     time: Res<Time>,
     player: Single<(&Transform, &mut Look, &mut Intent), With<LocalPlayer>>,
     camera: Single<&Transform, With<Camera3d>>,
-    enemies: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Transform, &Enemy)>,
     pickups: Query<&Transform, With<Pickup>>,
 ) {
     let (player, mut look, mut intent) = player.into_inner();
@@ -219,12 +219,13 @@ fn play(
     let nearest = |things: &mut dyn Iterator<Item = Vec3>| {
         things.min_by(|a, b| a.distance(here).total_cmp(&b.distance(here)))
     };
-    let enemy = nearest(&mut enemies.iter().map(|enemy| enemy.translation));
+    let away = |(at, _): &(&Transform, &Enemy)| at.translation.distance(here);
+    let enemy = enemies.iter().min_by(|a, b| away(a).total_cmp(&away(b)));
     let pickup = nearest(&mut pickups.iter().map(|pickup| pickup.translation));
 
-    if let Some(enemy) = enemy {
+    if let Some((at, enemy)) = enemy {
         // Aim from the camera, as a person would, so this also tests the crosshair.
-        let to = enemy + Vec3::Y * enemy::RADIUS - camera.translation;
+        let to = enemy.centre(at) - camera.translation;
         let yaw = (-to.x).atan2(-to.z);
         let turn = (yaw - look.yaw + PI).rem_euclid(TAU) - PI;
         let blend = 1.0 - (-40.0 * time.delta_secs()).exp();
@@ -232,6 +233,7 @@ fn play(
         let pitch = to.y.atan2(to.xz().length()).clamp(-1.3, 1.0);
         look.pitch += (pitch - look.pitch) * blend;
     }
+    let enemy = enemy.map(|(at, _)| at.translation);
     let goal = match (pickup, enemy) {
         (Some(pickup), _) => pickup - here,
         (None, Some(enemy)) => {
