@@ -50,9 +50,15 @@ struct Counted {
 }
 
 /// How far apart two poses can be without the Skater having been put elsewhere in between.
+/// Their speed says nothing any more after a long gap. Sliding them all that way would send
+/// them through walls.
 fn reach(from: &Pose, to: &Pose) -> f32 {
     let speed = from.velocity.length().max(to.velocity.length());
-    PUT_ELSEWHERE + speed * (to.at - from.at) as f32
+    let gap = to.at - from.at;
+    match gap > KEEP {
+        true => PUT_ELSEWHERE,
+        false => PUT_ELSEWHERE + speed * gap as f32,
+    }
 }
 
 impl Smoothing {
@@ -320,6 +326,38 @@ mod tests {
             assert!(most < speed * FRAME as f32 * 1.1 + wrong / 6.0, "{case}");
             let there = speed * (179.0 * FRAME - BEHIND) as f32;
             assert!((seen[179] - there).abs() < 0.1, "catches up. {case}");
+        }
+    }
+
+    #[test]
+    fn after_a_long_gap_a_fast_skater_is_soon_in_the_right_place() {
+        let speed = 24.0;
+        for gap in [1.5, 4.0] {
+            let mut smoothing = Smoothing::default();
+            let frames = |seconds: f64| (seconds / FRAME).round() as usize;
+            let back = frames(1.0 + gap);
+            for frame in 0..back + 60 {
+                let now = frame as f64 * FRAME;
+                if frame < frames(1.0) || frame >= back {
+                    let pose = Pose {
+                        at: now + AHEAD,
+                        position: Vec3::X * speed * now as f32,
+                        velocity: Vec3::X * speed,
+                        ..default()
+                    };
+                    smoothing.hear(pose, now);
+                }
+                let shown = smoothing.show(now, FRAME as f32).unwrap().position.x;
+                let off = (shown - speed * (now - BEHIND) as f32).abs();
+                // They wait in the first place heard of until it is time to move on.
+                let most = match frame.checked_sub(back) {
+                    Some(0..9) => speed * BEHIND as f32 + 0.1,
+                    Some(_) => 0.1,
+                    None => continue,
+                };
+                let since = frame - back;
+                assert!(off < most, "{gap} s: {off} m off {since} frames later");
+            }
         }
     }
 

@@ -11,6 +11,7 @@
 
 use std::{
     f32::consts::{PI, TAU},
+    iter::Peekable,
     path::PathBuf,
 };
 
@@ -52,9 +53,15 @@ pub struct Options {
     pub lag: u32,
 }
 
+/// What follows an option, unless that is the next option already.
+fn value(args: &mut Peekable<impl Iterator<Item = String>>) -> Option<String> {
+    args.next_if(|next| !next.starts_with("--"))
+}
+
 impl Options {
-    pub fn from_args(mut args: impl Iterator<Item = String>) -> Self {
+    pub fn from_args(args: impl Iterator<Item = String>) -> Self {
         let mut options = Self::default();
+        let mut args = args.peekable();
         while let Some(arg) = args.next() {
             let mut number = || args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
             match arg.as_str() {
@@ -65,15 +72,15 @@ impl Options {
                 "--idle" => options.idle = number(),
                 "--host" => options.host = true,
                 "--join" => {
-                    options.join = args.next();
+                    options.join = value(&mut args);
                     if options.join.is_none() {
-                        eprintln!("--join needs the address of the Host. Playing solo");
+                        eprintln!("Ignoring --join, which needs the address of the Host");
                     }
                 }
-                "--password" => options.password = args.next().unwrap_or_default(),
-                "--name" => options.name = args.next().unwrap_or_default(),
+                "--password" => options.password = value(&mut args).unwrap_or_default(),
+                "--name" => options.name = value(&mut args).unwrap_or_default(),
                 "--port" => {
-                    options.port = args.next().and_then(|port| port.parse().ok());
+                    options.port = value(&mut args).and_then(|port| port.parse().ok());
                     if options.port.is_none() {
                         eprintln!("--port needs a number up to 65535. Using the usual port");
                     }
@@ -396,6 +403,22 @@ mod tests {
 
     use super::*;
     use crate::flow;
+
+    #[test]
+    fn an_option_without_its_value_leaves_the_next_one_alone() {
+        let read = |args: &str| Options::from_args(args.split(' ').map(String::from));
+        let options = read("--host --password --name Ada");
+        assert!(options.host && options.password.is_empty());
+        assert_eq!(options.name, "Ada");
+        let options = read("--port --host --name --password skates");
+        assert!(options.host && options.name.is_empty());
+        assert_eq!((options.port, options.password.as_str()), (None, "skates"));
+        let options = read("--join --password skates");
+        assert_eq!((options.join, options.password.as_str()), (None, "skates"));
+        let options = read("--join 127.0.0.1 --port 4000");
+        assert_eq!(options.join.as_deref(), Some("127.0.0.1"));
+        assert_eq!(options.port, Some(4000));
+    }
 
     #[test]
     fn only_the_scripted_modes_about_playing_skip_the_title() {

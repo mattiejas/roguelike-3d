@@ -389,6 +389,25 @@ fn jumps_are_counted_afresh_after_a_restart() {
 }
 
 #[test]
+fn a_long_frame_of_your_own_is_no_silence_from_the_host() {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    let (mut host, mut joiner) = (computer(&[]), computer(&[]));
+    share(&mut host, &mut [&mut joiner]);
+    // Something else kept this computer busy, while the Host just went on.
+    joiner.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(7)));
+    frames(&mut host, &mut [&mut joiner], 1);
+    let usual = Duration::from_secs_f32(1.0 / FPS);
+    joiner.insert_resource(TimeUpdateStrategy::ManualDuration(usual));
+    frames(&mut host, &mut [&mut joiner], 5);
+    assert_eq!(ended(&joiner), None);
+    assert_eq!(
+        (part(&joiner), players(&mut joiner).len()),
+        (Role::Joined, 2)
+    );
+}
+
+#[test]
 fn a_connection_gets_one_guess_at_the_password() {
     let mut host = computer(&["--password", "skates"]);
     // Right behind the wrong one, in the same frame, comes the right one.
