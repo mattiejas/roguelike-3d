@@ -5,12 +5,14 @@ use std::{fs, path::Path};
 
 fn main() {
     println!("cargo::rerun-if-changed=src");
+    println!("cargo::rerun-if-changed=vendor");
     println!("cargo::rerun-if-changed=Cargo.lock");
     let mut source = vec![(
         String::from("Cargo.lock"),
         fs::read_to_string("Cargo.lock").unwrap_or_default(),
     )];
     collect(Path::new("src"), &mut source);
+    collect(Path::new("vendor"), &mut source);
     source.sort();
 
     // FNV-1a, because the standard library's own hash may change between compilers.

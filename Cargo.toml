@@ -10,6 +10,18 @@ bevy_replicon = "0.45"
 bevy_replicon_renet = "0.21"
 serde = { version = "1", features = ["derive"] }
 
+# To speak to the network libraries directly, as a stranger with a home-made packet would.
+[dev-dependencies]
+renet = "2.0.1"
+renetcode = "2.0.0"
+
+# Changed copies, because a stranger could crash the Host through these. See vendor/README.md for
+# what was changed and when to drop them.
+[patch.crates-io]
+renet = { path = "vendor/renet" }
+renet_netcode = { path = "vendor/renet_netcode" }
+renetcode = { path = "vendor/renetcode" }
+
 # Keep our own code quick to compile, but optimise dependencies so the game runs well.
 # Reduced debug info keeps the target folder small.
 [profile.dev]
