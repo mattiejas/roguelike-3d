@@ -94,6 +94,11 @@ impl NetcodeServerTransport {
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => break,
                 Err(ref e) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                // PATCHED: Windows reports a packet larger than the buffer (WSAEMSGSIZE), and a reply
+                // that never arrived (WSAENETRESET), as an error. Returning it left everyone else's
+                // packets unread until the next frame, and skipped the keep-alives and timeouts below.
+                #[cfg(windows)]
+                Err(ref e) if matches!(e.raw_os_error(), Some(10040 | 10052)) => continue,
                 Err(e) => return Err(e.into()),
             };
         }

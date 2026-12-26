@@ -64,11 +64,11 @@ the address that the computer has there, or `127.0.0.1` for two copies on one co
 IPv4 works.
 
 Everyone needs the same build of the game: built from the same source, or downloaded from the
-same page. The password is sent as it is, so don't use one that matters elsewhere.
+same page.
 
-Someone who can reach the forwarded port may be able to crash the Host's game or keep friends
-out, without the password, because of faults in the network libraries. Host for friends, and
-close the port afterwards.
+Host for friends, and close the port afterwards. The password travels as plain text, so don't
+use one that matters elsewhere. A stranger who can reach the port and keeps reconnecting can
+hold the connection places, so that a friend hears "The Run is full."
 
 Whoever leaves takes only their own Skater along. When the Host leaves, the Run ends for
 everyone. A menu doesn't stop a shared Run: your Skater rolls on without you. Slimes and Items
@@ -93,6 +93,7 @@ aren't shared yet, so a shared Run has neither.
 | `src/menu.rs`, `src/menu/` | Title, pause, settings and death. How pages come and go, and how you choose |
 | `src/net.rs`, `src/net/` | Playing together: hosting, joining, and where everyone else's Skater is |
 | `build.rs` | Fingerprints the source, so that only the same builds play together |
+| `vendor/` | Changed copies of the network libraries. What and why is [listed](vendor/README.md) |
 | `src/sound.rs`, `src/sound/` | What is heard, from where, and how many at once |
 | `art/sounds/make.py` | Makes every sound. Sources and licences are [listed](assets/sounds/README.md) |
 | `src/theme.rs` | Colours, fonts, images and placement for the HUD and menus |
