@@ -22,7 +22,15 @@ impl SliceConstructor {
         }
     }
 
-    pub fn process_slice(&mut self, slice_index: usize, bytes: &[u8]) -> Result<Option<Bytes>, ChannelError> {
+    // PATCHED: takes the number of slices that this packet claims as well.
+    pub fn process_slice(&mut self, slice_index: usize, num_slices: usize, bytes: &[u8]) -> Result<Option<Bytes>, ChannelError> {
+        // PATCHED: every slice has to agree with the first on how many there are, and be one of
+        // them. Otherwise indexing by it, or giving back memory that was never counted, panicked.
+        if num_slices != self.num_slices || slice_index >= self.num_slices {
+            log::error!("Invalid slice {} of {} for SliceMessage of {}.", slice_index, num_slices, self.num_slices);
+            return Err(ChannelError::InvalidSliceMessage);
+        }
+
         let is_last_slice = slice_index == self.num_slices - 1;
         if is_last_slice {
             if bytes.len() > SLICE_SIZE {

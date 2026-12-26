@@ -10,9 +10,8 @@ bevy_replicon = "0.45"
 bevy_replicon_renet = "0.21"
 serde = { version = "1", features = ["derive"] }
 
-# To speak to the network libraries directly, as a stranger with a home-made packet would.
+# To speak to the Host in the tests as a stranger with home-made packets would.
 [dev-dependencies]
-renet = "2.0.1"
 renetcode = "2.0.0"
 
 # Changed copies, because a stranger could crash the Host through these. See vendor/README.md for

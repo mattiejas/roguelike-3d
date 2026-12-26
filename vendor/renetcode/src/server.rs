@@ -10,6 +10,9 @@ use crate::{
     NETCODE_USER_DATA_BYTES, NETCODE_VERSION_INFO,
 };
 
+// PATCHED: how long a pending connection may be silent. One that means it speaks every 250 ms.
+const PENDING_SILENCE: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
     Disconnected,
@@ -468,7 +471,12 @@ impl NetcodeServer {
                 } => {
                     let challenge_token = ChallengeToken::decode(token_data, token_sequence, &self.challenge_key)?;
                     let mut pending = self.pending_clients.remove(&addr).unwrap();
-                    if find_client_slot_by_id(&self.clients, challenge_token.client_id).is_some() {
+                    // PATCHED: also refuse the answer to a challenge of another client id. The id
+                    // that gets connected is the pending one, so that let the same id in twice, and
+                    // the second kept its place unseen, for good if its token had no timeout.
+                    if challenge_token.client_id != pending.client_id
+                        || find_client_slot_by_id(&self.clients, challenge_token.client_id).is_some()
+                    {
                         log::debug!(
                             "Ignored connection response for Client {}, already connected.",
                             challenge_token.client_id
@@ -570,6 +578,13 @@ impl NetcodeServer {
 
     /// Advance the server current time, and remove any pending connections that have expired.
     pub fn update(&mut self, duration: Duration) {
+        // PATCHED: drop pending connections that went silent. The expiry below is chosen by the
+        // sender, so a burst of requests could fill all the pending places for good. This goes
+        // by the time up to which packets were read, so that a long frame is no silence.
+        let read_until = self.current_time;
+        self.pending_clients
+            .retain(|_, c| read_until.saturating_sub(c.last_packet_received_time) < PENDING_SILENCE);
+
         self.current_time += duration;
 
         for client in self.pending_clients.values_mut() {

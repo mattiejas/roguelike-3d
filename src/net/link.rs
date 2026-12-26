@@ -31,7 +31,7 @@ use crate::{
 
 /// Tells this game's packets from anything else that arrives. It is the same for every
 /// version, so that another version gets as far as being told that it is one.
-const PROTOCOL: u64 = 0x524f_4755_4533_4421;
+pub(super) const PROTOCOL: u64 = 0x524f_4755_4533_4421;
 /// Connections the Host accepts beyond the players, to tell them why they can't come in.
 const ROOM_AT_THE_DOOR: usize = 4;
 /// A joiner who hears nothing from the Host for this long takes the connection for lost.
@@ -47,7 +47,7 @@ const CLOCK_SLACK: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Resource, Default)]
 pub struct Silence(pub f32);
 
-fn clock() -> Duration {
+pub(super) fn clock() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

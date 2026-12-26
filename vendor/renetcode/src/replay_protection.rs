@@ -22,7 +22,9 @@ impl ReplayProtection {
     }
 
     pub fn already_received(&self, sequence: u64) -> bool {
-        if sequence + NETCODE_REPLAY_BUFFER_SIZE as u64 <= self.most_recent_sequence {
+        // PATCHED: saturating, because the sequence isn't verified yet and may be close to the
+        // largest number. Adding to it panicked in builds that check for overflow.
+        if sequence.saturating_add(NETCODE_REPLAY_BUFFER_SIZE as u64) <= self.most_recent_sequence {
             return true;
         }
 

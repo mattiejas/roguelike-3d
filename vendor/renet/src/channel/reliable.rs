@@ -11,6 +11,9 @@ use crate::{
     packet::{Packet, Slice, SLICE_SIZE},
 };
 
+// PATCHED: how many messages may wait for an earlier one.
+const MAX_WAITING_MESSAGES: usize = 16_384;
+
 #[derive(Debug)]
 enum UnackedMessage {
     Small {
@@ -286,8 +289,11 @@ impl ReceiveChannelReliable {
 
         match &mut self.reliable_order {
             ReliableOrder::Ordered => {
+                // PATCHED: count the messages too, because empty ones weigh nothing here. Without
+                // the first one, any number of them piled up.
+                let waiting = self.messages.len();
                 if let btree_map::Entry::Vacant(entry) = self.messages.entry(message_id) {
-                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes || waiting >= MAX_WAITING_MESSAGES {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
                     self.memory_usage_bytes += message.len();
@@ -304,7 +310,9 @@ impl ReceiveChannelReliable {
                 }
 
                 if !received_messages.contains(&message_id) {
-                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
+                    // PATCHED: the same for the ids that are remembered here.
+                    if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes || received_messages.len() >= MAX_WAITING_MESSAGES
+                    {
                         return Err(ChannelError::ReliableChannelMaxMemoryReached);
                     }
                     self.memory_usage_bytes += message.len();
@@ -337,7 +345,7 @@ impl ReceiveChannelReliable {
             .entry(slice.message_id)
             .or_insert_with(|| SliceConstructor::new(slice.message_id, slice.num_slices));
 
-        if let Some(message) = slice_constructor.process_slice(slice.slice_index, &slice.payload)? {
+        if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             // Memory usage is re-added with the exactly message size
             self.memory_usage_bytes -= slice.num_slices * SLICE_SIZE;
             self.process_message(message, slice.message_id)?;

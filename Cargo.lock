@@ -5428,7 +5428,6 @@ dependencies = [
  "bevy",
  "bevy_replicon",
  "bevy_replicon_renet",
- "renet",
  "renetcode",
  "serde",
 ]

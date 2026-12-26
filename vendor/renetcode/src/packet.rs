@@ -283,6 +283,12 @@ impl<'a> Packet<'a> {
                 }
             }
 
+            // PATCHED: a short packet with a long sequence has less left than the tag that
+            // decrypting splits off, which panicked.
+            if buffer.len() < read_pos + NETCODE_MAC_BYTES {
+                return Err(NetcodeError::PacketTooSmall);
+            }
+
             dencrypted_in_place(&mut buffer[read_pos..], sequence, private_key, &aad)?;
 
             if let Some(replay_protection) = replay_protection {
@@ -372,6 +378,11 @@ fn write_sequence(out: &mut impl io::Write, seq: u64) -> Result<usize, io::Error
 
 fn read_sequence(source: &mut impl io::Read, len: usize) -> Result<u64, io::Error> {
     let mut seq_scratch = [0; 8];
+    // PATCHED: the length comes from the packet and goes up to 15. Slicing by it panicked,
+    // before anything was decrypted.
+    if len > seq_scratch.len() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "sequence is longer than 8 bytes"));
+    }
     source.read_exact(&mut seq_scratch[0..len])?;
     Ok(u64::from_le_bytes(seq_scratch))
 }

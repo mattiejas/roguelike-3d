@@ -15,6 +15,8 @@ mod link;
 mod pose;
 mod smoothing;
 #[cfg(test)]
+mod strangers;
+#[cfg(test)]
 pub mod testing;
 #[cfg(test)]
 mod tests;

@@ -251,7 +251,8 @@ impl Packet {
                 let message_id = b.get_varint()?;
                 let slice_index = b.get_varint()? as usize;
                 let num_slices = b.get_varint()? as usize;
-                if num_slices == 0 || num_slices > 1_000_000 {
+                // PATCHED: also refuse a slice beyond the last one.
+                if num_slices == 0 || num_slices > 1_000_000 || slice_index >= num_slices {
                     return Err(SerializationError::InvalidNumSlices);
                 }
 
@@ -284,7 +285,8 @@ impl Packet {
                 let message_id = b.get_varint()?;
                 let slice_index = b.get_varint()? as usize;
                 let num_slices = b.get_varint()? as usize;
-                if num_slices == 0 || num_slices > 1_000_000 {
+                // PATCHED: also refuse a slice beyond the last one.
+                if num_slices == 0 || num_slices > 1_000_000 || slice_index >= num_slices {
                     return Err(SerializationError::InvalidNumSlices);
                 }
 
