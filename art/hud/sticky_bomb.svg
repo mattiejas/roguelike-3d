@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 72 72">
+  <defs>
+    <circle id="bomb" cx="33" cy="37" r="21.500"/>
+    <path id="goo" d="M5.500 50Q4 43 11 42.500 17 43 21 47 28 51.500 36 48 44 43.500 50 45 54 40.500 60 43 66.500 46 64 52 61 56.500 55.500 55.500 53.500 58 53.500 62 52.500 67 48.500 66.500 44.500 65.500 45 60.500 41 63 36.500 62 35.500 69 30.500 68.500 25.500 68 26 61.500 20.500 62 17.500 59 8 59.500 5.500 50z"/>
+    <clipPath id="in"><use href="#bomb"/></clipPath>
+    <clipPath id="ingoo"><use href="#goo"/></clipPath>
+  </defs>
+  <path fill="none" stroke="#120D1F" stroke-width="8" stroke-linecap="round" d="M43 18Q46 9 56 12.500"/>
+  <path fill="none" stroke="#E9D9BC" stroke-width="3" stroke-linecap="round" d="M43 18Q46 9 56 12.500"/>
+  <use href="#bomb" y=".8" fill="#120D1F" stroke="#120D1F" stroke-width="7"/>
+  <path fill="#5A548A" stroke="#120D1F" stroke-width="3.600" stroke-linejoin="round" d="M35.500 13.500L49.500 20 46 27.500 32 21z"/>
+  <g clip-path="url(#in)">
+    <path fill="#5A548A" d="M0 0h72v72H0z"/>
+    <path fill="#3B3664" d="M50 12Q53 38 22 45L8 40V72H72V12z"/>
+  </g>
+  <use href="#bomb" fill="none" stroke="#120D1F" stroke-width="3.600"/>
+  <path fill="none" stroke="#FFF7E6" stroke-width="5" stroke-linecap="round" d="M18.500 33.500Q20 26.500 26 23.500"/>
+  <use href="#goo" fill="#120D1F" stroke="#120D1F" stroke-width="6.500" stroke-linejoin="round"/>
+  <g clip-path="url(#ingoo)">
+    <path fill="#7CC24A" d="M0 0h72v72H0z"/>
+    <path fill="#4E9132" d="M0 54Q14 59 27 57 42 57 52 52 60 52 72 45V72H0z"/>
+  </g>
+  <use href="#goo" fill="none" stroke="#120D1F" stroke-width="3" stroke-linejoin="round"/>
+  <path fill="none" stroke="#D3ECB4" stroke-width="3" stroke-linecap="round" d="M10.500 48.500Q11.500 46.500 14 47M55 47.500Q57.500 46.300 59.500 47.500"/>
+  <g transform="translate(59 13) scale(.95)" stroke-linejoin="round">
+    <path fill="#FA7339" stroke="#120D1F" stroke-width="5.500" paint-order="stroke" d="M0-10.500L2.800-4.800 8.900-6.500 5.600-1 10-2.800 6 2.500 9.300 7.500 2.800 5.800 0 11 -2.800 5.800 -9 7 -5.600 1 -10-3 -4.500-3 -6.500-8.500 -2.300-5z"/>
+    <path fill="#FFF0A8" d="M0-5L1.500-1.800 5-1 2.200 1.200 2.500 5 0 3 -2.500 5 -2.200 1.200 -5-1 -1.500-1.800z"/>
+  </g>
+</svg>
