@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use super::{Fade, Since, approach};
 use crate::{
     combat::Hit,
-    enemy::{Enemy, RADIUS},
+    enemy::Enemy,
     player::{LocalPlayer, Look},
     theme::{DESIGN, Theme, area, heading},
 };
@@ -133,20 +133,18 @@ pub fn update(
     place.set_if_neq(UiTransform::from_scale(Vec2::splat(size)));
 
     let (eye, projection) = *camera;
-    let unseen = |at: &Transform| match projection {
-        Projection::Perspective(view) => {
-            !sees(eye, view, at.translation + Vec3::Y * RADIUS, RADIUS)
-        }
+    let unseen = |at: &Transform, enemy: &Enemy| match projection {
+        Projection::Perspective(view) => !sees(eye, view, enemy.centre(at), enemy.radius),
         _ => false,
     };
     let soonest = enemies
         .iter()
-        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy.strikes_in(you)?)))
-        .filter(|(_, at, _)| unseen(at))
-        .min_by(|a, b| a.2.total_cmp(&b.2));
+        .filter_map(|(slime, at, enemy)| Some((slime, at, enemy, enemy.strikes_in(you)?)))
+        .filter(|(_, at, enemy, _)| unseen(at, enemy))
+        .min_by(|a, b| a.3.total_cmp(&b.3));
 
     let (mut warning, mut since, mut fade, mut place) = warning.into_inner();
-    let Some((slime, at, _)) = soonest else {
+    let Some((slime, at, ..)) = soonest else {
         warning.about = None;
         let left = approach(fade.0, 0.0, 0.1, 0.1, time.delta_secs());
         fade.set_if_neq(Fade(left));
@@ -172,6 +170,7 @@ pub fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::enemy::RADIUS;
 
     #[test]
     fn a_warning_points_at_the_slime() {
