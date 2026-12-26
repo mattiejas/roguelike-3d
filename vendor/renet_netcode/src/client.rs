@@ -115,6 +115,10 @@ impl NetcodeClientTransport {
                 }
                 Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(ref e) if e.kind() == io::ErrorKind::Interrupted => break,
+                // PATCHED: the same as in server.rs: read on after a packet that is too large, or a
+                // reply that never arrived.
+                #[cfg(windows)]
+                Err(ref e) if matches!(e.raw_os_error(), Some(10040 | 10052)) => continue,
                 Err(e) => return Err(NetcodeTransportError::IO(e)),
             };
 

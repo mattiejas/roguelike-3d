@@ -1,2 +1,3 @@
-# The copies keep the style they came with.
+# The copies keep the style they came with. `cargo fmt` never visits them; this is for editors, and
+# for running rustfmt on a file.
 disable_all_formatting = true

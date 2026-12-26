@@ -4,6 +4,7 @@
 //! `vendor/` fix. A test here that fails after dropping a copy says what is still needed.
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     net::{SocketAddr, UdpSocket},
     time::Duration,
@@ -13,7 +14,7 @@ use bevy::prelude::*;
 use bevy_replicon::prelude::*;
 use bevy_replicon_renet::{
     RenetChannelsExt,
-    netcode::ServerAuthentication,
+    netcode::{NetcodeClientTransport, NetcodeServerTransport, ServerAuthentication},
     renet::{ConnectionConfig, DefaultChannel, RenetClient, RenetServer},
 };
 use renetcode::{
@@ -49,7 +50,11 @@ fn a_friend_gets_in(host: &mut App) {
 /// A token as anyone can make them, because the Host's key is known: the password comes later.
 fn token(client: u64, host: SocketAddr) -> ConnectToken {
     // No timeout, as a stranger would have it.
-    let (timeout, hosts) = (-1, vec![host]);
+    token_with(client, host, -1)
+}
+
+fn token_with(client: u64, host: SocketAddr, timeout: i32) -> ConnectToken {
+    let hosts = vec![host];
     let key = [0; 32];
     ConnectToken::generate(
         clock(),
@@ -143,6 +148,16 @@ fn frame(host: &mut App) {
     std::thread::sleep(Duration::from_millis(1));
 }
 
+/// Let the Host play on for some seconds.
+fn pass(host: &mut App, seconds: f32) {
+    for _ in 0..(seconds * FPS) as usize {
+        host.update();
+    }
+}
+
+/// Longer than the Host keeps anyone who isn't a player.
+const FORGOTTEN: f32 = 16.0;
+
 /// Chance that is the same every time.
 struct Dice(u64);
 
@@ -233,11 +248,29 @@ fn a_sequence_close_to_the_largest_does_not_stop_the_host() {
 fn packets_that_are_too_large_do_not_keep_the_host_from_hearing_others() {
     let mut host = hosting();
     let mut stranger = Stranger::new(1, &host);
+    let other = Stranger::new(2, &host);
     for _ in 0..30 {
-        stranger.send(&[0; 1500]);
+        other.send(&[0; 1500]);
     }
     stranger.speak();
     assert!(stranger.is_answered(&mut host));
+}
+
+/// The same for a joiner.
+#[test]
+fn packets_that_are_too_large_do_not_stop_a_joiner_from_reading() {
+    let host = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let connect_token = token(1, host.local_addr().unwrap());
+    let authentication = ClientAuthentication::Secure { connect_token };
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let joiner = socket.local_addr().unwrap();
+    let mut transport = NetcodeClientTransport::new(clock(), authentication, socket).unwrap();
+    for _ in 0..30 {
+        host.send_to(&[0; 1500], joiner).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let mut client = RenetClient::new(ConnectionConfig::default());
+    transport.update(TICK, &mut client).unwrap();
 }
 
 #[test]
@@ -245,27 +278,30 @@ fn a_burst_of_requests_locks_nobody_out_for_long() {
     /// As many as the library keeps waiting at once.
     const PLACES: usize = 4096;
     let mut host = hosting();
-    // Here first, so that its port isn't one of theirs.
-    let mut late = Stranger::new(2, &host);
-    // Each request comes from another port, with another token, which makes it another one.
-    let mut ports = HashSet::new();
     let to = SocketAddr::from(([127, 0, 0, 1], port(&host)));
-    while ports.len() < PLACES + 200 {
-        // Few enough at a time for the system to hold on to until the Host reads them.
-        for _ in 0..40 {
+    // Each request comes from another port, with another token, which makes it another one.
+    let burst = |host: &mut App, count: usize| {
+        for number in 0..count {
             let request = next_packet(&mut speaker(token(1, to)));
             let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
             socket.send_to(&request, to).unwrap();
-            ports.insert(socket.local_addr().unwrap().port());
+            // Few enough at a time for the system to hold on to until the Host reads them.
+            if number % 40 == 0 {
+                host.update();
+            }
         }
-        host.update();
-    }
-    late.speak();
-    assert!(!late.is_answered(&mut host), "every place is taken");
+    };
+    burst(&mut host, PLACES);
+    // Some ports come up twice, and a busy system loses some packets.
+    let is_full = (0..40).any(|_| {
+        burst(&mut host, 100);
+        let mut late = Stranger::new(2, &host);
+        late.speak();
+        !late.is_answered(&mut host)
+    });
+    assert!(is_full, "every place is taken");
 
-    for _ in 0..(6.0 * FPS) as usize {
-        host.update();
-    }
+    pass(&mut host, FORGOTTEN);
     a_friend_gets_in(&mut host);
 }
 
@@ -550,8 +586,180 @@ fn a_few_thousand_spoiled_packets_do_not_stop_the_host() {
     }
     assert!(thrown > 4000, "{thrown}");
     // Time for those who were left to be shown out.
-    for _ in 0..(4.0 * FPS) as usize {
-        host.update();
-    }
+    pass(&mut host, FORGOTTEN);
     a_friend_gets_in(&mut host);
+}
+
+/// The first frames of a game can take long, wherever in joining they fall.
+#[test]
+fn a_friend_with_a_slow_start_gets_in() {
+    use bevy::time::TimeUpdateStrategy;
+    const STALL: f32 = 10.0;
+    let usual = Duration::from_secs_f32(1.0 / FPS);
+    for frames_before in 0..5 {
+        let mut host = hosting();
+        let mut friend = joining(&host, &["--password", "skates"]);
+        for _ in 0..frames_before {
+            frame(&mut host);
+            frame(&mut friend);
+        }
+        // The Host plays on during the friend's one long frame.
+        pass(&mut host, STALL);
+        let stall = Duration::from_secs_f32(STALL);
+        friend.insert_resource(TimeUpdateStrategy::ManualDuration(stall));
+        friend.update();
+        friend.insert_resource(TimeUpdateStrategy::ManualDuration(usual));
+        let what = format!("the friend is in, who stalled after {frames_before} frames");
+        until(&mut [&mut host, &mut friend], &what, |all| {
+            all.iter_mut().all(|app| players(app).len() == 2)
+        });
+    }
+}
+
+/// Junk of every kind that nobody has to have a connection for.
+fn junk() -> [Vec<u8>; 4] {
+    [
+        vec![7; 18],
+        packet(0, 0, &[7; 1077]),
+        packet(5, 8, &[7; 60]),
+        packet(7, 3, &[7; 200]),
+    ]
+}
+
+/// However much arrives, the Host reads some of it and gets on with the game.
+#[test]
+fn one_frame_reads_only_so_much() {
+    /// More than the library reads at once, and less than two frames of it.
+    const SENT: usize = 3000;
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to = socket.local_addr().unwrap();
+    let left = socket.try_clone().unwrap();
+    let config = ServerConfig {
+        current_time: clock(),
+        max_clients: 7,
+        protocol_id: PROTOCOL,
+        public_addresses: vec![to],
+        authentication: ServerAuthentication::Unsecure,
+    };
+    let mut transport = NetcodeServerTransport::new(config, socket).unwrap();
+    let mut server = connected();
+    let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+    for _ in 0..SENT {
+        stranger.send_to(&[7], to).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    let is_empty = || left.peek_from(&mut [0; 100]).is_err();
+    transport.update(TICK, &mut server).unwrap();
+    assert!(!is_empty(), "the rest waits");
+    transport.update(TICK, &mut server).unwrap();
+    assert!(is_empty(), "and is read in the next frame");
+}
+
+/// Not more than the Host reads: beyond that, it is the system that drops the friend's packets.
+#[test]
+fn a_friend_gets_in_during_a_flood_and_after_it() {
+    let mut host = hosting();
+    let mut friend = joining(&host, &["--password", "skates"]);
+    let stranger = Stranger::new(1, &host);
+    let mut flood = 0;
+    until(&mut [&mut host, &mut friend], "the friend is in", |all| {
+        for _ in 0..1000 {
+            stranger.send(&[7; 18]);
+        }
+        flood += 1000;
+        all.iter_mut().all(|app| players(app).len() == 2)
+    });
+    assert!(flood > 3000, "{flood}");
+    drop(friend);
+    until(&mut [&mut host], "the friend's place is free", |all| {
+        players(all[0]).len() == 1
+    });
+    a_friend_gets_in(&mut host);
+}
+
+/// Counts what the network libraries log on this thread, as the game's own log would show it.
+struct Counter;
+
+thread_local! {
+    static LINES: Cell<usize> = const { Cell::new(0) };
+}
+
+impl log::Log for Counter {
+    fn enabled(&self, of: &log::Metadata) -> bool {
+        of.level() <= log::Level::Info && of.target().starts_with("renet")
+    }
+
+    fn log(&self, line: &log::Record) {
+        if self.enabled(line.metadata()) {
+            LINES.set(LINES.get() + 1);
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Writing a line for each packet of a flood is what froze the Host most.
+#[test]
+fn strangers_do_not_fill_the_log() {
+    log::set_logger(&Counter).unwrap();
+    log::set_max_level(log::LevelFilter::Info);
+    log::info!(target: "renet", "This one counts.");
+    assert_eq!(LINES.take(), 1);
+
+    let mut host = door();
+    let everyone = |host: &mut NetcodeServer| {
+        for address in [at(2), at(3), at(4)] {
+            for mut packet in junk() {
+                host.process_packet(address, &mut packet);
+            }
+        }
+    };
+    // Someone who is connected, someone who is connecting, and someone who is neither.
+    let mut inside = speaker(token(1, at(1)));
+    exchange(&mut host, &mut inside, at(2));
+    exchange(&mut host, &mut inside, at(2));
+    exchange(&mut host, &mut speaker(token(2, at(1))), at(3));
+    everyone(&mut host);
+    // The same request from two addresses.
+    let twice = next_packet(&mut speaker(token(3, at(1))));
+    for address in [at(5), at(6)] {
+        host.process_packet(address, &mut twice.clone());
+    }
+    // And more requests than there are places.
+    for port in 0..4200 {
+        exchange(&mut host, &mut speaker(token(4, at(1))), at(1000 + port));
+    }
+    // Someone inside can go on about messages that are too large to take in.
+    let mut server = connected();
+    for message in 0..100 {
+        let huge = slice(DefaultChannel::Unreliable, message, 0, 900_000, &[1; 1200]);
+        server.process_packet_from(&huge, 1).unwrap();
+    }
+    assert!(server.is_connected(1));
+    assert_eq!(LINES.get(), 0);
+}
+
+/// Requests aren't sealed, so anyone can send one in a friend's name.
+#[test]
+fn a_forged_request_does_not_keep_the_place_of_who_is_gone() {
+    let mut host = door();
+    let mut friend = speaker(token_with(1, at(1), 10));
+    for _ in 0..2 {
+        exchange(&mut host, &mut friend, at(2));
+    }
+    assert!(friend.is_connected());
+    // Signs of life keep the place.
+    for _ in 0..12 {
+        host.update(Duration::from_secs(1));
+        exchange(&mut host, &mut friend, at(2));
+        host.update_client(1);
+    }
+    assert_eq!(host.clients_id(), [1]);
+    let mut forged = speaker(token(2, at(1)));
+    for _ in 0..12 {
+        host.update(Duration::from_secs(1));
+        exchange(&mut host, &mut forged, at(2));
+        host.update_client(1);
+    }
+    assert!(host.clients_id().is_empty());
 }

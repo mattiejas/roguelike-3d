@@ -11,6 +11,9 @@ use renet::RenetServer;
 
 use super::NetcodeTransportError;
 
+// PATCHED: how many packets one update reads at most. Far more than the clients send.
+const MAX_PACKETS_PER_UPDATE: usize = 2048;
+
 #[derive(Debug)]
 pub struct NetcodeServerTransport {
     socket: UdpSocket,
@@ -85,7 +88,9 @@ impl NetcodeServerTransport {
     pub fn update(&mut self, duration: Duration, server: &mut RenetServer) -> Result<(), NetcodeTransportError> {
         self.netcode_server.update(duration);
 
-        loop {
+        // PATCHED: a limit instead of an endless loop, because packets can arrive faster than they
+        // are read, and then this never returned. The rest waits for the next update.
+        for _ in 0..MAX_PACKETS_PER_UPDATE {
             match self.socket.recv_from(&mut self.buffer) {
                 Ok((len, addr)) => {
                     let server_result = self.netcode_server.process_packet(addr, &mut self.buffer[..len]);
@@ -141,7 +146,8 @@ impl NetcodeServerTransport {
 fn handle_server_result(server_result: ServerResult, socket: &UdpSocket, reliable_server: &mut RenetServer) {
     let send_packet = |packet: &[u8], addr: SocketAddr| {
         if let Err(err) = socket.send_to(packet, addr) {
-            log::error!("Failed to send packet to {addr}: {err}");
+            // PATCHED: debug instead of error, because the address may be forged, by the thousand.
+            log::debug!("Failed to send packet to {addr}: {err}");
         }
     };
 

@@ -16,8 +16,11 @@ use crate::{
     skate::Skating,
 };
 
-/// How long the Host keeps a connection that isn't a player: time to ask, or to hear why not.
-const AT_THE_DOOR: f32 = 3.0;
+/// How long the Host waits for a new connection to ask. The first frames of a game can take
+/// long, and a friend who is shown out meanwhile can't tell why.
+const TIME_TO_ASK: f32 = 15.0;
+/// How long the Host keeps a connection that it refused, to hear why.
+const TIME_TO_HEAR: f32 = 3.0;
 /// The longest name, in letters.
 const NAME_LENGTH: usize = 16;
 
@@ -152,7 +155,9 @@ fn answer(
     };
     if let Answer::Refused(why) = &answer {
         info!("Someone was not let into the Run: {why:?}");
-        commands.entity(client).insert(ShownOut);
+        commands
+            .entity(client)
+            .insert((ShownOut, AtTheDoor(TIME_TO_HEAR)));
     }
     commands.server_trigger(ToClients {
         targets: SendTargets::Single(join.client_id),
@@ -170,7 +175,7 @@ fn clear_the_door(
     for (client, door) in &mut waiting {
         match door {
             None => {
-                commands.entity(client).insert(AtTheDoor(AT_THE_DOOR));
+                commands.entity(client).insert(AtTheDoor(TIME_TO_ASK));
             }
             Some(mut left) => {
                 left.0 -= time.delta_secs();

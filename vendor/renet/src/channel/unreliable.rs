@@ -151,7 +151,8 @@ impl ReceiveChannelUnreliable {
 
     pub fn process_message(&mut self, message: Bytes) {
         if self.memory_usage_bytes + message.len() > self.max_memory_usage_bytes {
-            log::warn!(
+            // PATCHED: debug instead of warn, because the sender decides how often this happens.
+            log::debug!(
                 "dropped unreliable message received because channel {} is memory limited",
                 self.channel_id
             );
@@ -166,7 +167,8 @@ impl ReceiveChannelUnreliable {
         if !self.slices.contains_key(&slice.message_id) {
             let message_len = slice.num_slices * SLICE_SIZE;
             if self.memory_usage_bytes + message_len > self.max_memory_usage_bytes {
-                log::warn!(
+                // PATCHED: the same.
+                log::debug!(
                     "dropped unreliable slice message received because channel {} is memory limited",
                     self.channel_id
                 );
@@ -181,6 +183,7 @@ impl ReceiveChannelUnreliable {
             .entry(slice.message_id)
             .or_insert_with(|| SliceConstructor::new(slice.message_id, slice.num_slices));
 
+        // PATCHED: passes the number of slices along, to be checked.
         if let Some(message) = slice_constructor.process_slice(slice.slice_index, slice.num_slices, &slice.payload)? {
             self.slices.remove(&slice.message_id);
             self.slices_last_received.remove(&slice.message_id);

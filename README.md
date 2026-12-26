@@ -68,7 +68,9 @@ same page.
 
 Host for friends, and close the port afterwards. The password travels as plain text, so don't
 use one that matters elsewhere. A stranger who can reach the port and keeps reconnecting can
-hold the connection places, so that a friend hears "The Run is full."
+hold the connection places, so that a friend hears "The Run is full." Someone who keeps
+sending requests can keep friends out for as long as it lasts, and they hear "Nobody is hosting a
+Run there."
 
 Whoever leaves takes only their own Skater along. When the Host leaves, the Run ends for
 everyone. A menu doesn't stop a shared Run: your Skater rolls on without you. Slimes and Items

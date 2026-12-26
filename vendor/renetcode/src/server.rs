@@ -10,8 +10,9 @@ use crate::{
     NETCODE_USER_DATA_BYTES, NETCODE_VERSION_INFO,
 };
 
-// PATCHED: how long a pending connection may be silent. One that means it speaks every 250 ms.
-const PENDING_SILENCE: Duration = Duration::from_secs(5);
+// PATCHED: how long a pending connection may be silent. As long as a client keeps trying by
+// default, because one that stalls while it connects can't start over: it never asks again.
+const PENDING_SILENCE: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ConnectionState {
@@ -283,7 +284,8 @@ impl NetcodeServer {
         }
 
         if !self.pending_clients.contains_key(&addr) && self.pending_clients.len() >= NETCODE_MAX_PENDING_CLIENTS {
-            log::warn!(
+            // PATCHED: debug instead of warn, because a stranger decides how often this happens.
+            log::debug!(
                 "Connection request denied: reached max amount allowed of pending clients ({}).",
                 NETCODE_MAX_PENDING_CLIENTS
             );
@@ -299,7 +301,8 @@ impl NetcodeServer {
         };
 
         if !self.find_or_add_connect_token_entry(connect_token_entry) {
-            log::warn!("Connection request denied: unable to add connect token entry");
+            // PATCHED: the same.
+            log::debug!("Connection request denied: unable to add connect token entry");
             return Ok(ServerResult::None);
         }
 
@@ -382,7 +385,9 @@ impl NetcodeServer {
     pub fn process_packet<'a, 's>(&'s mut self, addr: SocketAddr, buffer: &'a mut [u8]) -> ServerResult<'a, 's> {
         match self.process_packet_internal(addr, buffer) {
             Err(e) => {
-                log::error!("Failed to process packet: {}", e);
+                // PATCHED: debug instead of error, because a stranger decides how often this
+                // happens. Writing a line for each packet of a flood froze the game.
+                log::debug!("Failed to process packet: {}", e);
                 ServerResult::None
             }
             Ok(r) => r,
@@ -408,7 +413,11 @@ impl NetcodeServer {
                 packet.packet_type()
             );
 
-            client.last_packet_received_time = self.current_time;
+            // PATCHED: not for a connection request. Those aren't sealed, so anyone can send one in
+            // this client's name, which kept the place of a client that was gone.
+            if !matches!(packet, Packet::ConnectionRequest { .. }) {
+                client.last_packet_received_time = self.current_time;
+            }
             match client.state {
                 ConnectionState::Connected => match packet {
                     Packet::Disconnect => {
