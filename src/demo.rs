@@ -3,6 +3,7 @@
 //! `cargo run -- --demo shots` plays for a while, saves screenshots into `shots`, then dies
 //! on purpose, restarts and exits. Add `--swarm 250` to start with that many enemies.
 //! `--idle 1` adds that many Skaters who do nothing, here and in a normal Run.
+//! `--host` and `--join <address>` share the Run with other computers, see `net.rs`.
 //!
 //! `cargo run -- --tour shots` skates a few set lines instead, with a screenshot of each.
 //!
@@ -37,6 +38,18 @@ pub struct Options {
     pub swarm: usize,
     /// How many players to add who do nothing, to try a Run with company.
     pub idle: usize,
+    /// Run the Run for others to join.
+    pub host: bool,
+    /// Join the Run of the Host at this address.
+    pub join: Option<String>,
+    /// What the Host asks of those who join, and what they answer.
+    pub password: String,
+    /// What the others may call this player.
+    pub name: String,
+    /// The UDP port the Host listens on, when it isn't the usual one.
+    pub port: Option<u16>,
+    /// Milliseconds to hold back all that is sent and received, to try a slow connection.
+    pub lag: u32,
 }
 
 impl Options {
@@ -50,6 +63,12 @@ impl Options {
                 "--ui" => options.ui = args.next().map(PathBuf::from),
                 "--swarm" => options.swarm = number(),
                 "--idle" => options.idle = number(),
+                "--host" => options.host = true,
+                "--join" => options.join = args.next(),
+                "--password" => options.password = args.next().unwrap_or_default(),
+                "--name" => options.name = args.next().unwrap_or_default(),
+                "--port" => options.port = args.next().and_then(|port| port.parse().ok()),
+                "--lag" => options.lag = number() as u32,
                 other => eprintln!("Ignoring unknown option {other}"),
             }
         }
@@ -57,7 +76,7 @@ impl Options {
     }
 
     /// Where a scripted mode saves its screenshots.
-    fn folder(&self) -> Option<&PathBuf> {
+    pub fn folder(&self) -> Option<&PathBuf> {
         self.demo
             .as_ref()
             .or(self.tour.as_ref())

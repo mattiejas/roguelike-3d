@@ -6,6 +6,9 @@ edition = "2024"
 [dependencies]
 avian3d = { version = "0.8.0", default-features = false, features = ["parry-f32", "parallel", "3d", "collider-from-mesh"] }
 bevy = "0.20.1"
+bevy_replicon = "0.45"
+bevy_replicon_renet = "0.21"
+serde = { version = "1", features = ["derive"] }
 
 # Keep our own code quick to compile, but optimise dependencies so the game runs well.
 # Reduced debug info keeps the target folder small.

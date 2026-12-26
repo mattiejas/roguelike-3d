@@ -38,6 +38,38 @@ Right now it is a skating playground:
 Settings are kept in `Roguelike 3D/settings.txt`, in `~/Library/Application Support` on macOS
 and `%APPDATA%` on Windows.
 
+## Skating together
+
+One player hosts and up to three others join, on macOS and Windows in any mix. There is no menu
+for it yet, so it starts from the command line. A downloaded build takes the same options as
+`cargo run --`.
+
+    cargo run -- --host --password skates --name Ada
+    cargo run -- --join 203.0.113.7 --password skates --name Bo
+
+| Option | |
+|---|---|
+| `--host` | Run the Run for the others |
+| `--join <address>` | Join the Host at this address, such as `203.0.113.7` or `203.0.113.7:4000` |
+| `--password <word>` | What the Host asks for, and what a joiner answers. None by default |
+| `--name <name>` | What to call you, up to 16 letters. Not shown yet |
+| `--port <number>` | Another UDP port than 26464, for the Host and everyone who joins |
+| `--lag <ms>` | Holds back everything this computer sends and receives, to try a slow connection |
+
+**The Host has to forward UDP port 26464.** In the settings of your router, look for "port
+forwarding" and send UDP port 26464 to the same port on the computer that hosts. Let the game
+through when the firewall of macOS or Windows asks. Friends then join your public address, which
+a search for "what is my IP" tells you. On the same home network none of this is needed: join
+the address that the computer has there, or `127.0.0.1` for two copies on one computer. Only
+IPv4 works.
+
+Everyone needs the same build of the game: built from the same source, or downloaded from the
+same page. The password is sent as it is, so don't use one that matters elsewhere.
+
+Whoever leaves takes only their own Skater along. When the Host leaves, the Run ends for
+everyone. A menu doesn't stop a shared Run: your Skater rolls on without you. Slimes and Items
+aren't shared yet, so a shared Run has neither.
+
 ## Where things are
 
 | File | What it does |
@@ -55,6 +87,8 @@ and `%APPDATA%` on Windows.
 | `src/hud.rs`, `src/hud/` | What you see while playing: health, speed, Items, Run time, warnings |
 | `src/hud/rush.wesl` | The paper frame and speed lines when going fast |
 | `src/menu.rs`, `src/menu/` | Title, pause, settings and death. How pages come and go, and how you choose |
+| `src/net.rs`, `src/net/` | Playing together: hosting, joining, and where everyone else's Skater is |
+| `build.rs` | Fingerprints the source, so that only the same builds play together |
 | `src/sound.rs`, `src/sound/` | What is heard, from where, and how many at once |
 | `art/sounds/make.py` | Makes every sound. Sources and licences are [listed](assets/sounds/README.md) |
 | `src/theme.rs` | Colours, fonts, images and placement for the HUD and menus |
@@ -67,6 +101,11 @@ and `%APPDATA%` on Windows.
 
     cargo test
     cargo run -- --tour shots
+
+To see a shared Run without a second person, start these two together:
+
+    cargo run -- --host --tour shots/host
+    cargo run -- --join 127.0.0.1 --tour shots/joiner
 
 | Option | |
 |---|---|

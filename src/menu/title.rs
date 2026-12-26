@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     flow::{Go, Screen},
+    net::EndedLine,
     panel::{Border, Panel},
     settings::{Setting, Settings},
     theme::{BLUE_DARK, INK, PINK, Theme, YELLOW, bold},
@@ -118,6 +119,8 @@ pub fn open(mut commands: Commands, theme: Res<Theme>) {
                 let quit = slanted((44.0, 470.0), (168.0, 54.0), 32.0);
                 button(menu, theme, (Screen::Title, 2, Go::Quit), "Quit", &quit);
                 key_hints(menu, theme, (42.0, 652.0));
+                // Why a shared Run ended, when one did.
+                menu.spawn((EndedLine, theme.words(bold(22.0), (44.0, 584.0), "")));
             });
     });
 }
