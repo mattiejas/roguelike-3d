@@ -18,6 +18,7 @@ use crate::{
     flow::{HeldFromMenu, Screen, part_of_run},
     ground::Ground,
     items::Inventory,
+    net::{self, SteeredElsewhere},
     playground::START,
     settings::{Setting, Settings},
     skate::{Controls, Skating, Surface, shape},
@@ -119,12 +120,27 @@ fn spawn_camera(mut commands: Commands) {
     ));
 }
 
-fn spawn_players(
+/// The players of a Run that this computer runs. Those of a Run it joined come from the Host.
+fn spawn_players(mut commands: Commands, options: Res<Options>) {
+    for index in 0..=options.idle {
+        let place = Transform::from_translation(start(index));
+        let mut player = commands.spawn((Player, part_of_run(), place));
+        if index == 0 {
+            player.insert(LocalPlayer);
+        }
+    }
+}
+
+/// Give every player who has none yet their visible parts, wherever they came from.
+fn dress_players(
     mut commands: Commands,
-    options: Res<Options>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ToonMaterial>>,
+    bare: Query<Entity, (With<Player>, Without<Figure>)>,
 ) {
+    if bare.is_empty() {
+        return;
+    }
     let mut dress = |parts: Vec<Part>| {
         let paint = |part: Part| {
             let material = MeshMaterial3d(materials.add(toon(part.color)));
@@ -134,7 +150,7 @@ fn spawn_players(
     };
     let (upper, lower): (Vec<_>, Vec<_>) = (dress(skater::body()), dress(skater::legs()));
 
-    for index in 0..=options.idle {
+    for player in &bare {
         let mut group = |parts: &[(Mesh3d, MeshMaterial3d<ToonMaterial>, Transform)]| {
             let mut group = commands.spawn((Transform::default(), Visibility::default()));
             group.with_children(|group| {
@@ -146,21 +162,15 @@ fn spawn_players(
         };
         let (body, legs) = (group(&upper), group(&lower));
         commands.entity(body).add_child(legs);
-        let mut player = commands.spawn((
-            Player,
-            Figure { body, legs },
-            part_of_run(),
-            Transform::from_translation(start(index)),
-        ));
-        player.add_child(body);
-        if index == 0 {
-            player.insert(LocalPlayer);
-        }
+        commands
+            .entity(player)
+            .insert(Figure { body, legs })
+            .add_child(body);
     }
 }
 
 /// Where each player starts, next to each other.
-fn start(index: usize) -> Vec3 {
+pub(crate) fn start(index: usize) -> Vec3 {
     START + Vec3::X * ELBOW_ROOM * index as f32
 }
 
@@ -213,7 +223,7 @@ fn move_players(
             &Intent,
             Has<Downed>,
         ),
-        With<Player>,
+        (With<Player>, Without<SteeredElsewhere>),
     >,
 ) {
     for (mut transform, mut velocity, mut skating, look, intent, downed) in &mut players {
@@ -356,10 +366,14 @@ pub fn follow_player(
 pub fn plugin(app: &mut App) {
     app.init_resource::<Rig>()
         .add_systems(Startup, spawn_camera)
-        .add_systems(OnEnter(GameState::Playing), spawn_players)
+        .add_systems(
+            OnEnter(GameState::Playing),
+            spawn_players.run_if(net::runs_the_run),
+        )
         .add_systems(
             Update,
             (
+                dress_players.before(Step::Input),
                 read_input
                     .in_set(Step::Input)
                     .run_if(in_state(Screen::Playing).and_then(not(is_scripted))),
@@ -713,11 +727,12 @@ mod tests {
                 .init_asset::<Mesh>()
                 .init_asset::<ToonMaterial>()
                 .insert_resource(Options::from_args(args.iter().map(|arg| arg.to_string())))
-                .add_systems(Startup, spawn_players);
+                .add_systems(Startup, spawn_players)
+                .add_systems(Update, dress_players);
             app.update();
             let world = app.world_mut();
             let mut players =
-                world.query_filtered::<(&Transform, Has<LocalPlayer>), With<Player>>();
+                world.query_filtered::<(&Transform, Has<LocalPlayer>), With<Figure>>();
             let mut players: Vec<_> = players
                 .iter(world)
                 .map(|(place, local)| (place.translation, local))

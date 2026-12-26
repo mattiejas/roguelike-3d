@@ -6,6 +6,7 @@ mod ground;
 mod hud;
 mod items;
 mod menu;
+mod net;
 mod panel;
 mod parts;
 mod player;
@@ -71,6 +72,7 @@ fn main() {
         ground::plugin,
         playground::plugin,
         player::plugin,
+        net::plugin,
         enemy::plugin,
         combat::plugin,
         items::plugin,

@@ -12,7 +12,11 @@ use bevy::{
     window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowFocused},
 };
 
-use crate::{Step, demo::is_scripted};
+use crate::{
+    Step,
+    demo::is_scripted,
+    net::{self, Role},
+};
 
 /// Where the Run is. Entering `Playing` always starts a new one.
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -81,11 +85,15 @@ pub struct Flow<'w> {
     next_game: ResMut<'w, NextState<GameState>>,
     next_overlay: ResMut<'w, NextState<Overlay>>,
     exit: MessageWriter<'w, AppExit>,
+    role: Option<Res<'w, Role>>,
 }
 
 impl Flow<'_> {
     pub fn go(&mut self, to: Go) {
+        let joined = self.role.as_deref() == Some(&Role::Joined);
         match to {
+            // A Run that the Host runs is the Host's to start again.
+            Go::Play if joined && **self.game == GameState::Playing => {}
             Go::Play => {
                 self.next_game.set(GameState::Playing);
                 self.next_overlay.set_if_different(Overlay::None);
@@ -130,14 +138,17 @@ fn pause_when_out_of_focus(mut focus: MessageReader<WindowFocused>, mut flow: Fl
     }
 }
 
-/// A menu over a Run stops its time, and with it everything that moves or fades.
+/// A menu over a Run stops its time, and with it everything that moves or fades. A shared Run
+/// can't wait for one player, so it goes on behind the menu.
 fn stop_time(
     game: Res<State<GameState>>,
     overlay: Res<State<Overlay>>,
+    role: Option<Res<Role>>,
     mut time: ResMut<Time<Virtual>>,
     mut messages: ResMut<MessageRegistry>,
 ) {
-    let stopped = **game == GameState::Playing && **overlay != Overlay::None;
+    let stopped =
+        **game == GameState::Playing && **overlay != Overlay::None && !net::is_shared(role);
     if stopped {
         // Old messages are normally cleared after a fixed step, and there are none now. Without
         // this, every mouse move in a menu would stay in memory until you resume.
@@ -191,10 +202,12 @@ pub fn plugin(app: &mut App) {
         .init_state::<Overlay>()
         .init_resource::<HeldFromMenu>()
         .add_computed_state::<Screen>()
-        // A menu blocks the Run completely: no input reaches it and nothing in it acts.
+        // A menu blocks the Run completely: no input reaches it and nothing in it acts. In a
+        // shared Run only the input is blocked.
         .configure_sets(
             Update,
-            (Step::Move, Step::Attack, Step::Damage).run_if(in_state(Screen::Playing)),
+            (Step::Move, Step::Attack, Step::Damage)
+                .run_if(in_state(Screen::Playing).or_else(net::goes_on_behind_menus)),
         )
         .add_systems(
             Update,

@@ -104,6 +104,15 @@ pub mod testing {
 
     /// The collision world without a window, advancing `fps` steps per second.
     pub fn app(fps: f32, colliders: impl IntoIterator<Item = (Collider, Transform)>) -> App {
+        app_with(fps, colliders, |_| {})
+    }
+
+    /// The same, with whatever `more` adds to it before it starts.
+    pub fn app_with(
+        fps: f32,
+        colliders: impl IntoIterator<Item = (Collider, Transform)>,
+        more: impl FnOnce(&mut App),
+    ) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, AssetPlugin::default()))
             .init_asset::<Mesh>()
@@ -111,6 +120,7 @@ pub mod testing {
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
                 1.0 / fps,
             )));
+        more(&mut app);
         for (collider, transform) in colliders {
             app.world_mut()
                 .spawn((RigidBody::Static, collider, transform));
