@@ -38,6 +38,33 @@ pub enum Kind {
     Other,
 }
 
+/// How many of a kind there are among what a wave spawns, compared to the other kinds, after
+/// this many seconds of a Run. Zero is none.
+type Share = fn(seconds: f32) -> f32;
+
+/// What waves are made of. A new kind also needs a line in [`spawn_waves`].
+const WAVE: [(Kind, Share); 1] = [(Kind::Slime, |_| 1.0)];
+
+/// Which kind to spawn next, for a random `roll` from 0 to 1.
+fn pick(wave: &[(Kind, Share)], seconds: f32, roll: f32) -> Kind {
+    let total: f32 = wave.iter().map(|(_, share)| share(seconds)).sum();
+    let mut left = roll * total;
+    for &(kind, share) in wave {
+        left -= share(seconds);
+        if left < 0.0 {
+            return kind;
+        }
+    }
+    // Only rounding gets here.
+    Kind::Slime
+}
+
+/// The health of a Slime that appears after this many seconds of a Run. Other kinds can be a
+/// number of times as tough.
+pub fn slime_health(seconds: f32) -> f32 {
+    24.0 * (1.0 + seconds / 60.0 * 0.6)
+}
+
 /// What every enemy has, whatever kind it is. What it does comes from a component of its
 /// own kind next to this one, such as [`Slime`], which also keeps `target` and `winding_up`
 /// up to date.
@@ -252,16 +279,18 @@ fn spawn_waves(
         let Some(spot) = spot else { continue };
         // Land on top of whatever is there.
         let spot = spot.with_y(ground.floor_below(spot.with_y(30.0)));
-        spawn(
-            &mut commands,
-            &looks,
-            spot,
-            24.0 * (1.0 + minutes * 0.6),
-            &mut rng,
-        );
+        match pick(&WAVE, run.seconds, rng.unit()) {
+            Kind::Slime => {
+                let health = slime_health(run.seconds);
+                spawn(&mut commands, &looks, spot, health, &mut rng);
+            }
+            #[cfg(test)]
+            Kind::Other => {}
+        }
     }
 }
 
+/// Spawns a Slime.
 pub fn spawn(commands: &mut Commands, looks: &EnemyLooks, spot: Vec3, health: f32, rng: &mut Rng) {
     let eye = |x: f32| {
         (
@@ -470,6 +499,38 @@ mod tests {
     }
 
     #[test]
+    fn a_wave_is_shared_out_by_the_run_time() {
+        // Something else joins after a minute, and then makes up a quarter.
+        let late = |seconds: f32| if seconds < 60.0 { 0.0 } else { 1.0 };
+        let wave: [(Kind, Share); 2] = [(Kind::Other, late), (Kind::Slime, |_| 3.0)];
+        let others = |seconds: f32| {
+            let rolls = (0..100).map(|roll| roll as f32 / 100.0);
+            rolls
+                .filter(|&roll| pick(&wave, seconds, roll) == Kind::Other)
+                .count()
+        };
+        assert_eq!(others(0.0), 0);
+        assert_eq!(others(59.0), 0);
+        assert_eq!(others(60.0), 25);
+    }
+
+    #[test]
+    fn waves_are_all_slimes_for_now() {
+        for seconds in [0.0, 60.0, 2400.0] {
+            for roll in [0.0, 0.5, 0.999] {
+                assert_eq!(pick(&WAVE, seconds, roll), Kind::Slime);
+            }
+        }
+    }
+
+    #[test]
+    fn slimes_get_tougher_during_a_run() {
+        assert_eq!(slime_health(0.0), 24.0);
+        assert!((slime_health(60.0) - 38.4).abs() < 0.001);
+        assert!((slime_health(600.0) - 168.0).abs() < 0.001);
+    }
+
+    #[test]
     fn enemies_make_room_by_their_own_size() {
         let apart_after_a_second = |radius: f32| {
             let mut app = testing::app(60.0, []);
@@ -561,7 +622,7 @@ mod tests {
         let mut materials = world.resource_mut::<Assets<ToonMaterial>>();
         let [white, red] = [Color::WHITE, HOT].map(|colour| materials.add(toon(colour)));
 
-        // A Slime as the game makes it, and the body of something red.
+        // A Slime as the game makes it, and something else that is large and red.
         let spawn_slime = |mut commands: Commands, looks: Res<EnemyLooks>, mut rng: ResMut<Rng>| {
             spawn(&mut commands, &looks, Vec3::ZERO, 10.0, &mut rng);
             looks.skin.clone()
@@ -570,6 +631,7 @@ mod tests {
         let slime = world.query::<&Enemy>().single(world).unwrap().body;
         let other = world.spawn((MeshMaterial3d(red.clone()), Skin(red.clone())));
         let other = other.id();
+        world.spawn(Enemy::new(Kind::Other, other, 2.0));
         assert!(purple != red && purple != white);
 
         let colour = |app: &App, body: Entity| {
