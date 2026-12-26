@@ -114,7 +114,7 @@ pub fn update(
     // Sparks and explosions hit by themselves; this is about your aim.
     if hits
         .read()
-        .filter(|hit| hit.direct && hit.by == you)
+        .filter(|hit| hit.is_shot() && hit.by == you)
         .count()
         > 0
     {

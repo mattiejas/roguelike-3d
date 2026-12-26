@@ -10,7 +10,7 @@ use bevy::{
 };
 
 use crate::{
-    combat::{Health, Hit, KillCount},
+    combat::{Bomb, Health, Hit, KillCount},
     demo::Options,
     enemy::{self, Enemy, EnemyLooks, Run, Waves},
     flow::{Flow, Go},
@@ -96,6 +96,11 @@ const SCENES: &[Scene] = &[
     scene("death-empty-handed", |world| set_health(world, 0.0), 1.0),
     scene("", start_run, 0.3),
     scene("death-late", die_late, 1.0),
+    scene("", start_run, 0.3),
+    scene("items-on-the-ground", look_at_items, 0.8),
+    scene("items-sticky-bomb", take_sticky_bomb, 0.8),
+    scene("items-bombs", stick_bombs, 0.8).when(shoot_until_bombed),
+    scene("", start_run, 0.3),
 ];
 
 fn go(world: &mut World, to: Go) {
@@ -283,6 +288,52 @@ fn die_late(world: &mut World) {
     play_late(world);
     give(world, Item::VolatileHeart, 1);
     set_health(world, 0.0);
+}
+
+/// The ones every Run starts with, a Rare Item among them.
+fn look_at_items(world: &mut World) {
+    world.resource_mut::<Waves>().0 = false;
+    set(world, Setting::HudSize, 100.0);
+    set_run(world, 20.0, 0);
+    let mut pickups = world.query_filtered::<&Transform, With<Pickup>>();
+    let places: Vec<_> = pickups.iter(world).map(|at| at.translation).collect();
+    let middle = places.iter().sum::<Vec3>() / places.len().max(1) as f32;
+    place(world, middle + Vec3::new(0.0, -0.9, 4.0));
+    with_player(world, |look: &mut Look| {
+        (look.yaw, look.pitch) = (0.0, -0.05);
+    });
+}
+
+/// Bring the pickup to the player, so that they touch it.
+fn take_sticky_bomb(world: &mut World) {
+    place(world, LANE);
+    let mut pickups = world.query::<(&Pickup, &mut Transform)>();
+    for (pickup, mut transform) in pickups.iter_mut(world) {
+        if pickup.0 == Item::StickyBomb {
+            transform.translation = LANE + Vec3::Y;
+        }
+    }
+}
+
+/// Enough copies that every shot and every spark sticks one.
+fn stick_bombs(world: &mut World) {
+    give(world, Item::StickyBomb, 6);
+    give(world, Item::ChainSpark, 4);
+    let spawned = world.run_system_once(
+        |mut commands: Commands, looks: Res<EnemyLooks>, mut rng: ResMut<Rng>| {
+            for (x, z) in [(0.0, -7.0), (-2.4, -8.0), (2.4, -8.0), (1.0, -10.0)] {
+                let spot = LANE + Vec3::new(x, 0.0, z);
+                enemy::spawn(&mut commands, &looks, spot, 1e6, &mut rng);
+            }
+        },
+    );
+    spawned.expect("Slimes have their looks from the start");
+}
+
+fn shoot_until_bombed(world: &mut World) -> bool {
+    with_player(world, |intent: &mut Intent| intent.fire = true);
+    let mut bombs = world.query::<&Bomb>();
+    bombs.iter(world).len() >= 3
 }
 
 /// Plays the scenes after each other.

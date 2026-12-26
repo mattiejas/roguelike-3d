@@ -84,6 +84,7 @@ impl Theme {
                 "hud/whoosh.png"
                 "items/chain_spark.png"
                 "items/quick_trigger.png"
+                "items/sticky_bomb.png"
                 "items/volatile_heart.png"
                 "title/arrow.png"
                 "title/crash.png"

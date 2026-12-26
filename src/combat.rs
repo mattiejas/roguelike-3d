@@ -1,6 +1,6 @@
 //! Shooting, damage, and the on-hit and on-kill effects that items add.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use bevy::{light::NotShadowCaster, prelude::*};
 
@@ -9,18 +9,24 @@ use crate::{
     enemy::{self, Enemy},
     flow::part_of_run,
     ground::Ground,
-    items::Inventory,
+    items::{Explosion, Inventory, Item},
     player::{Intent, Look, Player},
     rng::Rng,
-    toon::{ToonMaterial, glowing},
+    toon::{ToonMaterial, glowing, toon},
 };
 
 const SHOT_SPEED: f32 = 48.0;
 const SHOT_DAMAGE: f32 = 12.0;
 const SHOT_RADIUS: f32 = 0.16;
-const SPARK_CHANCE: f32 = 0.25;
 const SPARK_RANGE: f32 = 9.0;
 const SPARK_DAMAGE: f32 = 0.6;
+/// Lightning is only a picture of a spark. In a large crowd some sparks hit without one.
+const MOST_ARCS_PER_FRAME: usize = 60;
+/// Seconds between a bomb sticking to an enemy and going off.
+const BOMB_FUSE: f32 = 1.2;
+/// It hurts the enemy it sticks to, and every other enemy within this distance.
+const BOMB_RADIUS: f32 = 2.5;
+const BOMB_SIZE: f32 = 0.32;
 const PLAYER_REGEN: f32 = 1.5;
 /// Brief safety after being hit, so a crowd can't kill you in one frame.
 const PLAYER_SAFE_TIME: f32 = 0.25;
@@ -68,14 +74,61 @@ pub struct Shot {
 #[derive(Component)]
 pub struct Flash(pub f32);
 
-#[derive(Message)]
+/// Everything that follows from one shot, and which Items acted on the way to a hit.
+///
+/// An Item can set off others, but never itself again. A bomb takes this along until it goes
+/// off, so the rule also holds for what happens then.
+#[derive(Clone, Copy)]
+struct Chain {
+    /// The shot that started it. It is gone by now, but no other will ever be equal to it.
+    shot: Entity,
+    /// One bit for each Item.
+    acted: u32,
+}
+
+impl Chain {
+    fn started_by(shot: Entity) -> Self {
+        Self { shot, acted: 0 }
+    }
+
+    fn with(self, item: Item) -> Self {
+        Self {
+            acted: self.acted | 1 << item as u32,
+            ..self
+        }
+    }
+
+    fn has(self, item: Item) -> bool {
+        self.with(item).acted == self.acted
+    }
+}
+
+#[derive(Message, Clone, Copy)]
 pub struct Hit {
     /// The player who caused it, whose Items decide what else happens.
     pub by: Entity,
     pub enemy: Entity,
     damage: f32,
-    /// Only direct hits can set off sparks, so sparks can't loop forever.
-    pub direct: bool,
+    chain: Chain,
+    /// Whether this is a bomb going off, which hurts everyone near this enemy as well.
+    is_bomb: bool,
+}
+
+impl Hit {
+    /// Whether this is a shot landing, rather than something an Item did.
+    pub fn is_shot(&self) -> bool {
+        self.chain.acted == 0
+    }
+}
+
+/// Sticks to its parent, an enemy, and is gone when that enemy is. There is never more than
+/// one on an enemy.
+#[derive(Component)]
+pub struct Bomb {
+    by: Entity,
+    damage: f32,
+    fuse: f32,
+    chain: Chain,
 }
 
 #[derive(Message)]
@@ -110,6 +163,7 @@ struct Effects {
     ball: Handle<Mesh>,
     shot: Handle<ToonMaterial>,
     blast: Handle<ToonMaterial>,
+    bomb: Handle<ToonMaterial>,
     flash: Handle<ToonMaterial>,
 }
 
@@ -123,6 +177,7 @@ impl FromWorld for Effects {
             ball,
             shot: materials.add(glowing(Color::srgb(1.0, 0.85, 0.35), 0.8)),
             blast: materials.add(glowing(Color::srgb(1.0, 0.50, 0.30), 0.7)),
+            bomb: materials.add(toon(Color::srgb(0.20, 0.17, 0.32))),
             flash: materials.add(glowing(Color::WHITE, 1.0)),
         }
     }
@@ -223,13 +278,34 @@ fn fly(
                 by: shot.by,
                 enemy,
                 damage: SHOT_DAMAGE,
-                direct: true,
+                chain: Chain::started_by(entity),
+                is_bomb: false,
             });
         }
         if struck.is_some() || wall < travel || shot.life <= 0.0 {
             commands.entity(entity).despawn();
         } else {
             transform.translation += direction * travel;
+        }
+    }
+}
+
+/// Count down, and keep each bomb on top of its enemy's body while that squashes and swells.
+fn burn_fuses(
+    time: Res<Time>,
+    mut bombs: Query<(&mut Bomb, &ChildOf, &mut Transform)>,
+    enemies: Query<&Enemy>,
+    bodies: Query<&Transform, Without<Bomb>>,
+) {
+    for (mut bomb, stuck_to, mut transform) in &mut bombs {
+        bomb.fuse -= time.delta_secs();
+        // Throbs faster and faster.
+        let burnt = 1.0 - bomb.fuse / BOMB_FUSE;
+        let throb = (burnt * burnt * 5.0 * std::f32::consts::PI).sin().abs();
+        transform.scale = Vec3::splat(BOMB_SIZE * (1.0 + 0.3 * throb));
+        let body = enemies.get(stuck_to.parent()).map(|enemy| enemy.body);
+        if let Ok(body) = body.and_then(|body| bodies.get(body)) {
+            transform.translation = body.transform_point(Vec3::Y * enemy::RADIUS);
         }
     }
 }
@@ -243,10 +319,35 @@ fn damage_enemies(
     ground: Ground,
     mut players: Query<(&Inventory, &mut KillCount), With<Player>>,
     mut enemies: Query<(Entity, &Transform, &mut Health, &Enemy)>,
+    bombs: Query<(Entity, &Bomb, &ChildOf)>,
+    // Which enemies each Item already hurt, for each chain that isn't over.
+    mut hurt: Local<HashSet<(Entity, Item, Entity)>>,
 ) {
-    // Effects add more hits to the queue, so a whole chain reaction resolves in one frame.
-    // It always ends: sparks don't spark, and each enemy can only die once.
-    let mut queue: VecDeque<Hit> = hits.read().map(|hit| Hit { ..*hit }).collect();
+    // Effects add more hits to the queue, so apart from bombs a whole chain reaction resolves in
+    // one frame. It always ends, and stays small in a crowd: an Item doesn't set off itself, and
+    // hurts each enemy at most once in a chain.
+    let mut queue: VecDeque<Hit> = hits.read().copied().collect();
+    let mut arcs = 0;
+
+    let unfinished: HashSet<_> = bombs.iter().map(|(_, bomb, _)| bomb.chain.shot).collect();
+    hurt.retain(|(shot, ..)| unfinished.contains(shot));
+    let mut has_bomb = HashSet::new();
+    for (entity, bomb, stuck_to) in &bombs {
+        let enemy = stuck_to.parent();
+        if bomb.fuse > 0.0 {
+            has_bomb.insert(enemy);
+            continue;
+        }
+        commands.entity(entity).despawn();
+        hurt.insert((bomb.chain.shot, Item::StickyBomb, enemy));
+        queue.push_back(Hit {
+            by: bomb.by,
+            enemy,
+            damage: bomb.damage,
+            chain: bomb.chain,
+            is_bomb: true,
+        });
+    }
 
     while let Some(hit) = queue.pop_front() {
         let Ok((_, transform, mut health, enemy)) = enemies.get_mut(hit.enemy) else {
@@ -279,49 +380,101 @@ fn damage_enemies(
             found
         };
 
-        let sparks = inventory.map_or(0, Inventory::spark_targets);
-        if hit.direct && sparks > 0 && rng.chance(SPARK_CHANCE) {
-            for (other, at) in nearby(SPARK_RANGE).into_iter().take(sparks) {
-                commands.spawn((
-                    part_of_run(),
-                    Arc {
-                        from: centre,
-                        to: at,
-                        life: 0.14,
-                        points: Vec::new(),
-                    },
-                ));
+        // How often an Item triggers on this hit, unless it already acted in this chain.
+        let mut triggers = |item| match inventory {
+            Some(inventory) if !hit.chain.has(item) => inventory.triggers(item, &mut rng),
+            _ => 0,
+        };
+        let sparks = triggers(Item::ChainSpark) as usize;
+        let bombs = triggers(Item::StickyBomb);
+        let mut effect = |item: Item, enemy: Entity, damage: f32| {
+            let first = hurt.insert((hit.chain.shot, item, enemy));
+            if first {
                 queue.push_back(Hit {
                     by: hit.by,
-                    enemy: other,
-                    damage: hit.damage * SPARK_DAMAGE,
-                    direct: false,
+                    enemy,
+                    damage,
+                    chain: hit.chain.with(item),
+                    is_bomb: false,
                 });
             }
+            first
+        };
+
+        if sparks > 0 {
+            let reached = sparks * inventory.map_or(0, Inventory::spark_targets);
+            nearby(SPARK_RANGE)
+                .into_iter()
+                .filter(|(other, _)| effect(Item::ChainSpark, *other, hit.damage * SPARK_DAMAGE))
+                .take(reached)
+                .for_each(|(_, at)| {
+                    arcs += 1;
+                    if arcs > MOST_ARCS_PER_FRAME {
+                        return;
+                    }
+                    commands.spawn((
+                        part_of_run(),
+                        Arc {
+                            from: centre,
+                            to: at,
+                            life: 0.14,
+                            points: Vec::new(),
+                        },
+                    ));
+                });
+        }
+
+        if bombs > 0 && !died && has_bomb.insert(hit.enemy) {
+            let damage = inventory.map_or(0.0, Inventory::bomb_damage);
+            commands.spawn((
+                Bomb {
+                    by: hit.by,
+                    damage: bombs as f32 * damage,
+                    fuse: BOMB_FUSE,
+                    chain: hit.chain.with(Item::StickyBomb),
+                },
+                ChildOf(hit.enemy),
+                part_of_run(),
+                NotShadowCaster,
+                Mesh3d(effects.ball.clone()),
+                MeshMaterial3d(effects.bomb.clone()),
+                Transform::from_xyz(0.0, 2.0 * enemy::RADIUS, 0.0)
+                    .with_scale(Vec3::splat(BOMB_SIZE)),
+                children![(
+                    NotShadowCaster,
+                    Mesh3d(effects.ball.clone()),
+                    MeshMaterial3d(effects.shot.clone()),
+                    Transform::from_xyz(0.0, 1.1, 0.0).with_scale(Vec3::splat(0.4)),
+                )],
+            ));
+        }
+
+        let bomb = hit.is_bomb.then_some(Explosion {
+            radius: BOMB_RADIUS,
+            damage: hit.damage,
+        });
+        let heart = inventory
+            .filter(|_| died && !hit.chain.has(Item::VolatileHeart))
+            .and_then(Inventory::explosion);
+        for (item, explosion) in [(Item::StickyBomb, bomb), (Item::VolatileHeart, heart)] {
+            let Some(explosion) = explosion else { continue };
+            for (other, _) in nearby(explosion.radius) {
+                effect(item, other, explosion.damage);
+            }
+            commands.spawn((
+                Blast {
+                    radius: explosion.radius,
+                    age: 0.0,
+                },
+                part_of_run(),
+                NotShadowCaster,
+                Mesh3d(effects.ball.clone()),
+                MeshMaterial3d(effects.blast.clone()),
+                Transform::from_translation(centre).with_scale(Vec3::splat(0.3)),
+            ));
         }
 
         if died {
-            if let Some(explosion) = inventory.and_then(Inventory::explosion) {
-                for (other, _) in nearby(explosion.radius) {
-                    queue.push_back(Hit {
-                        by: hit.by,
-                        enemy: other,
-                        damage: explosion.damage,
-                        direct: false,
-                    });
-                }
-                commands.spawn((
-                    Blast {
-                        radius: explosion.radius,
-                        age: 0.0,
-                    },
-                    part_of_run(),
-                    NotShadowCaster,
-                    Mesh3d(effects.ball.clone()),
-                    MeshMaterial3d(effects.blast.clone()),
-                    Transform::from_translation(centre).with_scale(Vec3::splat(0.3)),
-                ));
-            }
             if let Some((_, kills)) = &mut by {
                 kills.0 += 1;
             }
@@ -425,7 +578,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
-                (fly, shoot).chain().in_set(Step::Attack),
+                ((fly, shoot).chain(), burn_fuses).in_set(Step::Attack),
                 (damage_enemies, damage_players).in_set(Step::Damage),
                 show_effects.in_set(Step::Present),
             ),
@@ -450,6 +603,7 @@ mod tests {
             ball: default(),
             shot: default(),
             blast: default(),
+            bomb: default(),
             flash: default(),
         }
     }
@@ -578,6 +732,222 @@ mod tests {
         let health = |slime| world.get::<Health>(slime).unwrap().current;
         assert_eq!(health(one.2), 86.0, "their Item made it explode");
         assert_eq!(health(other.2), 100.0, "they have no such Item");
+    }
+
+    /// A player holding these Items, and enemies that stay where they are put.
+    struct Crowd {
+        app: App,
+        player: Entity,
+    }
+
+    impl Crowd {
+        fn new(items: &[(Item, u32)]) -> Self {
+            let mut app = testing::app(60.0, []);
+            app.add_message::<Hit>()
+                .add_message::<EnemyKilled>()
+                .insert_resource(no_effects())
+                .insert_resource(Rng::new(1))
+                .add_systems(Update, (burn_fuses, damage_enemies).chain());
+            let player = app.world_mut().spawn(Player).id();
+            let mut crowd = Self { app, player };
+            for &(item, copies) in items {
+                crowd.give(item, copies);
+            }
+            crowd
+        }
+
+        fn give(&mut self, item: Item, copies: u32) {
+            let mut player = self.app.world_mut().entity_mut(self.player);
+            let mut inventory = player.get_mut::<Inventory>().unwrap();
+            (0..copies).for_each(|_| inventory.add(item));
+        }
+
+        fn enemy(&mut self, x: f32, z: f32, health: f32) -> Entity {
+            let world = self.app.world_mut();
+            let mut enemy = Enemy::dummy();
+            enemy.body = world.spawn_empty().id();
+            let at = Transform::from_xyz(x, 0.0, z);
+            world.spawn((enemy, Health::full(health), at)).id()
+        }
+
+        /// Land a shot, with the Items that already acted before it.
+        fn hit_after(&mut self, enemy: Entity, acted: &[Item]) {
+            let shot = self.app.world_mut().spawn_empty().id();
+            let chain = Chain::started_by(shot);
+            self.app.world_mut().write_message(Hit {
+                by: self.player,
+                enemy,
+                damage: SHOT_DAMAGE,
+                chain: acted.iter().fold(chain, |chain, item| chain.with(*item)),
+                is_bomb: false,
+            });
+            self.app.update();
+        }
+
+        fn hit(&mut self, enemy: Entity) {
+            self.hit_after(enemy, &[]);
+        }
+
+        fn wait(&mut self, seconds: f32) {
+            (0..(seconds * 60.0) as usize).for_each(|_| self.app.update());
+        }
+
+        fn lost(&self, enemy: Entity) -> f32 {
+            let health = self.app.world().get::<Health>(enemy).unwrap();
+            health.max - health.current
+        }
+
+        fn count<C: Component>(&mut self) -> usize {
+            let world = self.app.world_mut();
+            world.query::<&C>().iter(world).len()
+        }
+    }
+
+    #[test]
+    fn a_chain_remembers_which_items_acted() {
+        let shot = Chain::started_by(Entity::PLACEHOLDER);
+        assert!(Item::ALL.into_iter().all(|item| !shot.has(item)));
+        let spark = shot.with(Item::ChainSpark);
+        let both = spark.with(Item::StickyBomb).with(Item::ChainSpark);
+        assert!(spark.has(Item::ChainSpark) && !spark.has(Item::StickyBomb));
+        assert!(both.has(Item::ChainSpark) && both.has(Item::StickyBomb));
+        assert!(!both.has(Item::VolatileHeart));
+    }
+
+    #[test]
+    fn a_spark_that_triggers_twice_reaches_twice_as_many() {
+        for (copies, reached) in [(4, 9), (8, 34)] {
+            let mut crowd = Crowd::new(&[(Item::ChainSpark, copies)]);
+            let aimed = crowd.enemy(0.0, 0.0, 1e3);
+            let others: Vec<_> = (0..50)
+                .map(|i| crowd.enemy(1.0 + 0.1 * i as f32, 0.0, 1e3))
+                .collect();
+            crowd.hit(aimed);
+            let hurt = others.iter().filter(|&&other| crowd.lost(other) > 0.0);
+            assert_eq!(hurt.count(), reached, "{copies} copies");
+            let lost = crowd.lost(others[0]);
+            assert!((lost - SHOT_DAMAGE * SPARK_DAMAGE).abs() < 0.01, "{lost}");
+        }
+    }
+
+    #[test]
+    fn a_bomb_hurts_everyone_near_when_its_fuse_runs_out() {
+        // 20 copies trigger exactly three times.
+        let mut crowd = Crowd::new(&[(Item::StickyBomb, 20)]);
+        let aimed = crowd.enemy(0.0, 0.0, 1e4);
+        let near = crowd.enemy(BOMB_RADIUS - 0.1, 0.0, 1e4);
+        let far = crowd.enemy(BOMB_RADIUS + 0.1, 0.0, 1e4);
+        crowd.hit(aimed);
+        assert_eq!(crowd.count::<Bomb>(), 1, "one, however often it triggers");
+        // More hits don't add another, or start the fuse again.
+        crowd.wait(BOMB_FUSE - 0.2);
+        crowd.hit(aimed);
+        assert_eq!(crowd.count::<Bomb>(), 1);
+        assert_eq!(crowd.lost(near), 0.0);
+
+        crowd.wait(0.3);
+        assert_eq!((crowd.count::<Bomb>(), crowd.count::<Blast>()), (0, 1));
+        let damage = 3.0 * 20.0 * 20.0;
+        assert_eq!(crowd.lost(aimed), 2.0 * SHOT_DAMAGE + damage);
+        assert_eq!((crowd.lost(near), crowd.lost(far)), (damage, 0.0));
+    }
+
+    #[test]
+    fn a_bomb_goes_away_quietly_with_its_slime() {
+        let mut crowd = Crowd::new(&[(Item::StickyBomb, 20)]);
+        let aimed = crowd.enemy(0.0, 0.0, 20.0);
+        let near = crowd.enemy(1.0, 0.0, 1e4);
+        crowd.hit(aimed);
+        assert_eq!(crowd.count::<Bomb>(), 1);
+        crowd.hit(aimed);
+        assert_eq!(crowd.count::<Bomb>(), 0);
+        crowd.wait(2.0 * BOMB_FUSE);
+        assert_eq!((crowd.count::<Blast>(), crowd.lost(near)), (0, 0.0));
+    }
+
+    #[test]
+    fn a_spark_can_plant_a_bomb_that_never_sparks_again() {
+        let items = [(Item::ChainSpark, 4), (Item::StickyBomb, 20)];
+        let mut crowd = Crowd::new(&items);
+        let aimed = crowd.enemy(0.0, 0.0, 1e5);
+        let sparked = crowd.enemy(5.0, 0.0, 1e5);
+        let beside = crowd.enemy(5.0 + BOMB_RADIUS - 0.1, 0.0, 1e5);
+        crowd.hit_after(sparked, &[Item::ChainSpark]);
+        assert_eq!((crowd.count::<Bomb>(), crowd.count::<Arc>()), (1, 0));
+        crowd.wait(2.0 * BOMB_FUSE);
+        assert!(crowd.lost(beside) > 0.0, "it went off");
+        assert_eq!((crowd.count::<Arc>(), crowd.lost(aimed)), (0, 0.0));
+
+        // From the start: the shot sparks, and each of those sparks plants a bomb.
+        crowd.hit(aimed);
+        assert_eq!((crowd.count::<Bomb>(), crowd.count::<Arc>()), (3, 2));
+    }
+
+    #[test]
+    fn a_bomb_from_a_shot_can_spark_but_that_spark_plants_no_bomb() {
+        let mut crowd = Crowd::new(&[(Item::StickyBomb, 20)]);
+        let aimed = crowd.enemy(0.0, 0.0, 1e5);
+        let far = crowd.enemy(5.0, 0.0, 1e5);
+        crowd.hit(aimed);
+        crowd.give(Item::ChainSpark, 4);
+        crowd.wait(BOMB_FUSE + 0.1);
+        assert_eq!((crowd.count::<Bomb>(), crowd.count::<Arc>()), (0, 1));
+        assert!(crowd.lost(far) > 0.0);
+    }
+
+    #[test]
+    fn a_slime_killed_by_an_explosion_does_not_explode_again() {
+        let mut crowd = Crowd::new(&[(Item::VolatileHeart, 1)]);
+        let aimed = crowd.enemy(0.0, 0.0, 1.0);
+        let next = crowd.enemy(2.5, 0.0, 1.0);
+        let last = crowd.enemy(5.0, 0.0, 100.0);
+        crowd.hit(aimed);
+        assert!(crowd.app.world().get_entity(next).is_err());
+        assert_eq!((crowd.count::<Blast>(), crowd.lost(last)), (1, 0.0));
+    }
+
+    #[test]
+    fn every_chain_ends_however_large_the_stacks_and_the_crowd() {
+        const ENEMIES: usize = 250;
+        let copies = 1000;
+        let mut crowd = Crowd::new(&Item::ALL.map(|item| (item, copies)));
+        // All within reach of each other. Some die at once and explode, the others last.
+        let enemies: Vec<_> = (0..ENEMIES)
+            .map(|i| {
+                let health = if i % 5 == 1 { 1.0 } else { 1e9 };
+                let (x, z) = ((i % 16) as f32 * 0.1, (i / 16) as f32 * 0.1);
+                crowd.enemy(x, z, health)
+            })
+            .collect();
+
+        // One chain hurts an enemy at most once with the shot and once with each Item.
+        let held = crowd.app.world().get::<Inventory>(crowd.player).unwrap();
+        let bomb = held.bomb_damage() * (0.15 * copies as f32).ceil();
+        let heart = held.explosion().unwrap().damage;
+        let spark = bomb.max(heart) * SPARK_DAMAGE;
+        let most = (SHOT_DAMAGE + spark + bomb + heart) * 1.001;
+        crowd.hit(enemies[0]);
+        assert!(crowd.count::<Bomb>() > ENEMIES / 2, "it did spread");
+        assert!(crowd.count::<Arc>() <= MOST_ARCS_PER_FRAME);
+        crowd.wait(2.0 * BOMB_FUSE);
+        assert_eq!(crowd.count::<Bomb>(), 0, "it ended");
+        let left = enemies
+            .iter()
+            .filter(|&&enemy| crowd.app.world().get_entity(enemy).is_ok());
+        let left: Vec<_> = left.copied().collect();
+        assert_eq!(left.len(), ENEMIES * 4 / 5);
+        for &enemy in &left {
+            let lost = crowd.lost(enemy);
+            assert!(lost >= bomb && lost <= most, "{lost} of at most {most}");
+        }
+
+        // Many chains through each other.
+        for shot in 0..60 {
+            crowd.hit(left[shot * 7 % left.len()]);
+            assert!(crowd.count::<Bomb>() <= left.len(), "one on each at most");
+        }
+        crowd.wait(2.0 * BOMB_FUSE);
+        assert_eq!(crowd.count::<Bomb>(), 0);
     }
 
     #[test]
