@@ -13,6 +13,7 @@ use crate::{
     player::{Player, Velocity},
     playground::HALF_SIZE,
     rng::Rng,
+    teleporter::may_enemies_appear,
     theme::{GREEN, HOT, ORANGE, YELLOW},
     toon::{ToonMaterial, toon},
 };
@@ -98,6 +99,8 @@ impl FromWorld for EnemyLooks {
 #[derive(Resource, Default)]
 pub struct Run {
     pub seconds: f32,
+    /// The number of the current Stage, from 1. Only `stage.rs` moves it on.
+    pub stage: u32,
     next_wave: f32,
 }
 
@@ -158,6 +161,7 @@ impl Difficulty {
 
 fn start_run(mut run: ResMut<Run>) {
     *run = Run {
+        stage: 1,
         next_wave: 3.0,
         ..default()
     };
@@ -173,8 +177,16 @@ fn toggle_waves(keys: Res<ButtonInput<KeyCode>>, mut waves: ResMut<Waves>) {
     }
 }
 
+fn slimes_are_on(waves: Res<Waves>) -> bool {
+    waves.0
+}
+
+/// The clock behind the difficulty. It runs on across Stages, also once enemies stop appearing.
+pub fn keep_time(time: Res<Time>, mut run: ResMut<Run>) {
+    run.seconds += time.delta_secs();
+}
+
 fn spawn_waves(
-    time: Res<Time>,
     options: Res<Options>,
     looks: Res<EnemyLooks>,
     ground: Ground,
@@ -184,7 +196,6 @@ fn spawn_waves(
     mut rng: ResMut<Rng>,
     mut commands: Commands,
 ) {
-    run.seconds += time.delta_secs();
     if run.seconds < run.next_wave {
         return;
     }
@@ -387,7 +398,8 @@ pub fn plugin(app: &mut App) {
             (
                 (
                     toggle_waves,
-                    spawn_waves.run_if(|waves: Res<Waves>| waves.0),
+                    keep_time.run_if(slimes_are_on),
+                    spawn_waves.run_if(slimes_are_on).run_if(may_enemies_appear),
                     spread_out,
                     hop_and_attack,
                 )
@@ -420,6 +432,20 @@ mod tests {
         assert_eq!(at(480.0), "Derby Rules");
         assert_eq!(at(900.0), "Wipeout");
         assert_eq!(at(9000.0), "Wipeout");
+    }
+
+    #[test]
+    fn a_new_run_starts_at_the_first_stage() {
+        let mut app = App::new();
+        app.insert_resource(Run {
+            seconds: 500.0,
+            stage: 4,
+            ..default()
+        })
+        .add_systems(Update, start_run);
+        app.update();
+        let run = app.world().resource::<Run>();
+        assert_eq!((run.seconds, run.stage), (0.0, 1));
     }
 
     /// A Slime at the origin on a floor, with a player at each of these places.

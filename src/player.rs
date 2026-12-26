@@ -75,6 +75,8 @@ pub struct Intent {
     pub movement: Vec2,
     pub jump: bool,
     pub fire: bool,
+    /// Use what is near, such as the Teleporter. Only true in the frame of the press.
+    pub interact: bool,
 }
 
 /// Where a player looks, which is also where they aim.
@@ -160,7 +162,7 @@ fn spawn_players(
 }
 
 /// Where each player starts, next to each other.
-fn start(index: usize) -> Vec3 {
+pub fn start(index: usize) -> Vec3 {
     START + Vec3::X * ELBOW_ROOM * index as f32
 }
 
@@ -189,6 +191,7 @@ fn read_input(
     );
     intent.jump = keys.pressed(KeyCode::Space) && !held.jump;
     intent.fire = buttons.pressed(MouseButton::Left) && !held.fire;
+    intent.interact = keys.just_pressed(KeyCode::KeyE);
 }
 
 /// A player's collision shape, built once.
@@ -419,7 +422,7 @@ mod tests {
             *self.app.world_mut().get_mut(self.player).unwrap() = Intent {
                 movement,
                 jump,
-                fire: false,
+                ..default()
             };
             for _ in 0..(seconds * self.fps).round() as usize {
                 self.app.update();

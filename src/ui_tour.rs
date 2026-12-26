@@ -3,6 +3,8 @@
 //! `cargo run -- --ui shots` shows each screen and HUD situation in turn, saves a screenshot
 //! of each into `shots`, and exits. To check something new, add a line to [`SCENES`].
 
+use std::f32::consts::FRAC_PI_2;
+
 use bevy::{
     ecs::system::RunSystemOnce,
     prelude::*,
@@ -13,12 +15,13 @@ use crate::{
     combat::{Health, Hit, KillCount},
     demo::Options,
     enemy::{self, Enemy, EnemyLooks, Run, Waves},
-    flow::{Flow, Go},
+    flow::{Flow, Go, part_of_run},
     items::{Inventory, Item, Pickup},
     menu,
-    player::{Intent, LocalPlayer, Look, Velocity},
+    player::{Intent, LocalPlayer, Look, Player, Velocity},
     rng::Rng,
     settings::{Setting, Settings},
+    teleporter::{Charge, Teleporter},
 };
 
 /// Long enough for shaders and images to load.
@@ -96,6 +99,19 @@ const SCENES: &[Scene] = &[
     scene("death-empty-handed", |world| set_health(world, 0.0), 1.0),
     scene("", start_run, 0.3),
     scene("death-late", die_late, 1.0),
+    scene("", start_run, 0.3),
+    scene(
+        "teleporter-found",
+        |world| visit_teleporter(world, 4.0),
+        0.8,
+    ),
+    scene("", |world| interact(world, true), 0.1),
+    scene("teleporter-charging", charge_with_friends, 0.8),
+    scene("teleporter-paused", leave_the_zone, 0.8),
+    scene("teleporter-charged", finish_charging, 0.8),
+    scene("", |world| interact(world, true), 0.1),
+    scene("next-stage", |world| interact(world, false), 0.8),
+    scene("", start_run, 0.3),
 ];
 
 fn go(world: &mut World, to: Go) {
@@ -283,6 +299,53 @@ fn die_late(world: &mut World) {
     play_late(world);
     give(world, Item::VolatileHeart, 1);
     set_health(world, 0.0);
+}
+
+/// Stand this far from the Teleporter, looking at it.
+fn visit_teleporter(world: &mut World, away: f32) {
+    let mut teleporters = world.query_filtered::<&Transform, With<Teleporter>>();
+    let Ok(at) = teleporters.single(world).map(|place| place.translation) else {
+        return;
+    };
+    place(world, at - Vec3::X * away);
+    skate(world, 0.0);
+    with_player(world, |look: &mut Look| look.yaw = -FRAC_PI_2);
+}
+
+fn interact(world: &mut World, pressed: bool) {
+    with_player(world, |intent: &mut Intent| intent.interact = pressed);
+}
+
+fn set_charge(world: &mut World, charge: Charge) {
+    let mut teleporters = world.query::<&mut Teleporter>();
+    for mut teleporter in teleporters.iter_mut(world) {
+        teleporter.charge = charge;
+    }
+}
+
+/// One friend is in the Zone too, and two aren't. They have no looks, and go with the Run.
+fn charge_with_friends(world: &mut World) {
+    interact(world, false);
+    set_charge(world, Charge::Charging(0.42));
+    visit_teleporter(world, 12.0);
+    let mut you = world.query_filtered::<&Transform, With<LocalPlayer>>();
+    let here = you.single(world).map_or(LANE, |place| place.translation);
+    for at in [here, LANE, LANE] {
+        world.spawn((Player, part_of_run(), Transform::from_translation(at)));
+    }
+}
+
+fn leave_the_zone(world: &mut World) {
+    let mut friends = world.query_filtered::<&mut Transform, With<Player>>();
+    for mut friend in friends.iter_mut(world) {
+        friend.translation = LANE;
+    }
+    visit_teleporter(world, 24.0);
+}
+
+fn finish_charging(world: &mut World) {
+    set_charge(world, Charge::Full);
+    visit_teleporter(world, 4.0);
 }
 
 /// Plays the scenes after each other.

@@ -10,6 +10,7 @@ mod items;
 mod rush;
 mod speed;
 mod stats;
+mod teleporter;
 
 use std::f32::consts::PI;
 
@@ -121,6 +122,7 @@ fn build(mut commands: Commands, theme: Res<Theme>, mut rush: ResMut<Assets<rush
             });
             hud.spawn((Hint, stage(Pin::BottomRight)))
                 .with_children(|corner| hint(corner, &theme));
+            teleporter::build(hud, &theme);
         });
 }
 
@@ -179,6 +181,8 @@ pub fn plugin(app: &mut App) {
                         show_hint,
                         speed::update,
                         stats::update,
+                        stats::show_stage,
+                        teleporter::update,
                     ),
                     fade,
                 )

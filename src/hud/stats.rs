@@ -26,11 +26,16 @@ pub struct KillIcon;
 #[derive(Component)]
 pub struct Name(Difficulty);
 
+/// The number of the Stage it shows.
+#[derive(Component)]
+pub struct Stage(u32);
+
 /// One lights up for every difficulty reached.
 #[derive(Component)]
 pub struct Wheel(Difficulty);
 
 pub fn build(corner: &mut ChildSpawnerCommands, theme: &Theme) {
+    build_stage(corner, theme);
     let corners = [(26.0, 25.0), (250.0, 22.0), (242.0, 90.0), (24.0, 89.0)];
     let panel = Panel::quad(corners, PAPER, Border::HUD);
     corner.spawn(panel.split((10.0, 62.0), (260.0, 60.0), INK));
@@ -71,6 +76,31 @@ pub fn build(corner: &mut ChildSpawnerCommands, theme: &Theme) {
             UiTransform::IDENTITY,
         ));
     }
+}
+
+/// The tab under the panel, with the number of the Stage.
+fn build_stage(corner: &mut ChildSpawnerCommands, theme: &Theme) {
+    let corners = [(30.0, 107.0), (121.0, 105.0), (117.0, 130.0), (28.0, 131.0)];
+    corner.spawn(Panel::quad(corners, INK, Border::PLATE));
+    corner.spawn((
+        Stage(0),
+        Since::LONG_AGO,
+        theme.words(black(17.5).centred().color(PAPER), (74.0, 124.5), ""),
+        UiTransform::IDENTITY,
+    ));
+}
+
+pub fn show_stage(
+    run: Res<Run>,
+    label: Single<(&mut Stage, &mut Text, &mut Since, &mut UiTransform)>,
+) {
+    let (mut shown, mut text, mut since, mut place) = label.into_inner();
+    if shown.0 != run.stage {
+        shown.0 = run.stage;
+        text.0 = format!("STAGE {}", run.stage);
+        *since = Since::NOW;
+    }
+    place.set_if_neq(UiTransform::from_scale(Vec2::splat(since.pop(1.4, 0.35))));
 }
 
 /// Minutes and seconds.
