@@ -6,7 +6,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 
 use crate::{
     GameState, Step,
-    enemy::{self, Enemy},
+    enemy::{Enemy, Kind},
     flow::part_of_run,
     ground::Ground,
     items::Inventory,
@@ -86,6 +86,7 @@ pub struct PlayerHit {
 
 #[derive(Message)]
 pub struct EnemyKilled {
+    pub kind: Kind,
     /// Where on the floor the enemy died.
     pub floor: Vec3,
 }
@@ -138,10 +139,6 @@ fn ray_sphere(origin: Vec3, direction: Vec3, centre: Vec3, radius: f32) -> Optio
     hit.then_some((along - half_chord).max(0.0))
 }
 
-fn enemy_centre(transform: &Transform) -> Vec3 {
-    transform.translation + Vec3::Y * enemy::RADIUS
-}
-
 fn shoot(
     mut commands: Commands,
     time: Res<Time>,
@@ -158,7 +155,7 @@ fn shoot(
         ),
         (With<Player>, Without<Downed>),
     >,
-    enemies: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Transform, &Enemy)>,
 ) {
     for (by, player, look, intent, inventory, mut cooldown) in &mut players {
         cooldown.0 = (cooldown.0 - time.delta_secs()).max(0.0);
@@ -173,7 +170,7 @@ fn shoot(
         let start = look.eye + forward * past_player;
         let distance = enemies
             .iter()
-            .filter_map(|enemy| ray_sphere(start, forward, enemy_centre(enemy), enemy::RADIUS))
+            .filter_map(|(at, enemy)| ray_sphere(start, forward, enemy.centre(at), enemy.radius))
             .fold(ground.ray(start, forward, 120.0), f32::min);
         let target = start + forward * distance.max(1.5);
 
@@ -199,7 +196,7 @@ fn fly(
     ground: Ground,
     mut hits: MessageWriter<Hit>,
     mut shots: Query<(Entity, &mut Transform, &mut Shot)>,
-    enemies: Query<(Entity, &Transform), (With<Enemy>, Without<Shot>)>,
+    enemies: Query<(Entity, &Transform, &Enemy), Without<Shot>>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut transform, mut shot) in &mut shots {
@@ -210,9 +207,9 @@ fn fly(
         let wall = ground.ray(origin, direction, travel);
         let struck = enemies
             .iter()
-            .filter_map(|(enemy, at)| {
-                let reach = enemy::RADIUS + SHOT_RADIUS;
-                ray_sphere(origin, direction, enemy_centre(at), reach).map(|t| (enemy, t))
+            .filter_map(|(target, at, enemy)| {
+                let reach = enemy.radius + SHOT_RADIUS;
+                ray_sphere(origin, direction, enemy.centre(at), reach).map(|t| (target, t))
             })
             .filter(|(_, distance)| *distance <= wall)
             .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -261,7 +258,8 @@ fn damage_enemies(
         let inventory = by.as_ref().map(|(inventory, _)| *inventory);
         let died = health.current <= 0.0;
         let floor = transform.translation;
-        let centre = enemy_centre(transform);
+        let centre = enemy.centre(transform);
+        let kind = enemy.kind;
         if !died {
             commands
                 .entity(enemy.body)
@@ -272,7 +270,7 @@ fn damage_enemies(
             let mut found: Vec<_> = enemies
                 .iter()
                 .filter(|(other, _, health, _)| *other != hit.enemy && health.current > 0.0)
-                .map(|(other, at, ..)| (other, enemy_centre(at)))
+                .map(|(other, at, _, enemy)| (other, enemy.centre(at)))
                 .filter(|(_, at)| at.distance(centre) <= range)
                 .collect();
             found.sort_by(|a, b| a.1.distance(centre).total_cmp(&b.1.distance(centre)));
@@ -326,6 +324,7 @@ fn damage_enemies(
                 kills.0 += 1;
             }
             killed.write(EnemyKilled {
+                kind,
                 floor: Vec3::new(floor.x, ground.floor_below(floor), floor.z),
             });
             commands.entity(hit.enemy).despawn();
@@ -440,6 +439,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        enemy,
         ground::testing,
         items::Item,
         player::{LocalPlayer, follow_player},
@@ -512,6 +512,75 @@ mod tests {
         }
     }
 
+    /// A place to shoot in, with nothing in it yet.
+    fn shooting_range() -> App {
+        let mut app = testing::app(60.0, []);
+        let world = app.world_mut();
+        world.init_resource::<Messages<Hit>>();
+        world.insert_resource(no_effects());
+        app
+    }
+
+    /// Whether a shot hits an enemy of this size when it passes this far beside its middle.
+    fn hits_in_passing(radius: f32, beside: f32) -> bool {
+        let mut app = shooting_range();
+        let world = app.world_mut();
+        world.spawn((Enemy::other(radius), Transform::default()));
+        world.spawn((
+            Shot {
+                by: Entity::PLACEHOLDER,
+                velocity: Vec3::NEG_Z * SHOT_SPEED,
+                life: 2.0,
+            },
+            Transform::from_xyz(beside, radius, 10.0),
+        ));
+        for _ in 0..30 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(16));
+            world.run_system_once(fly).unwrap();
+        }
+        !world.resource::<Messages<Hit>>().is_empty()
+    }
+
+    #[test]
+    fn shots_hit_an_enemy_at_its_own_size() {
+        assert!(hits_in_passing(enemy::RADIUS, 0.8), "a Slime, as ever");
+        assert!(!hits_in_passing(enemy::RADIUS, 0.9));
+        assert!(hits_in_passing(2.0, 2.1), "this would miss a Slime");
+        assert!(!hits_in_passing(2.0, 2.2));
+        assert!(hits_in_passing(0.2, 0.3));
+        assert!(!hits_in_passing(0.2, 0.4), "this would hit a Slime");
+    }
+
+    #[test]
+    fn shots_are_aimed_at_what_the_crosshair_covers_of_a_large_enemy() {
+        let mut app = shooting_range();
+        let world = app.world_mut();
+        // Looking level, past a Slime's width but not past this one's.
+        let middle = Vec3::new(2.5, 2.0, -12.0);
+        let feet = Transform::from_translation(middle - Vec3::Y * 3.0);
+        world.spawn((Enemy::other(3.0), feet));
+        let look = Look {
+            yaw: 0.0,
+            pitch: 0.0,
+            eye: Vec3::Y * 2.0,
+        };
+        let fire = Intent {
+            fire: true,
+            ..default()
+        };
+        world.spawn((Player, look, fire, Inventory::default()));
+        world.run_system_once(shoot).unwrap();
+
+        let (shot, from) = world.query::<(&Shot, &Transform)>().single(world).unwrap();
+        let surface = ray_sphere(Vec3::Y * 2.0, Vec3::NEG_Z, middle, 3.0).unwrap();
+        let covered = Vec3::new(0.0, 2.0, -surface);
+        let towards = (covered - from.translation).normalize();
+        assert!(surface > 9.0 && surface < 12.0, "{surface}");
+        assert!(shot.velocity.normalize().dot(towards) > 0.99999);
+    }
+
     #[test]
     fn rays_hit_spheres_ahead_but_not_behind() {
         let hit = ray_sphere(Vec3::ZERO, Vec3::X, Vec3::X * 5.0, 1.0);
@@ -578,6 +647,30 @@ mod tests {
         let health = |slime| world.get::<Health>(slime).unwrap().current;
         assert_eq!(health(one.2), 86.0, "their Item made it explode");
         assert_eq!(health(other.2), 100.0, "they have no such Item");
+    }
+
+    #[test]
+    fn a_kill_says_which_kind_of_enemy_died() {
+        let mut app = shooting_range();
+        app.add_message::<EnemyKilled>()
+            .insert_resource(Rng::new(1))
+            .add_systems(Update, damage_enemies);
+        let world = app.world_mut();
+        for (enemy, x) in [(Enemy::other(2.0), 0.0), (Enemy::dummy(), 9.0)] {
+            let weak = (Health::full(1.0), Transform::from_xyz(x, 0.0, 0.0));
+            let enemy = world.spawn((enemy, weak)).id();
+            world.write_message(Hit {
+                by: Entity::PLACEHOLDER,
+                enemy,
+                damage: SHOT_DAMAGE,
+                direct: true,
+            });
+        }
+        app.update();
+
+        let mut killed = app.world_mut().resource_mut::<Messages<EnemyKilled>>();
+        let kinds: Vec<Kind> = killed.drain().map(|kill| kill.kind).collect();
+        assert_eq!(kinds, [Kind::Other, Kind::Slime]);
     }
 
     #[test]
