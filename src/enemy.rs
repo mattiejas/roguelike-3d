@@ -499,7 +499,10 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::ground::testing;
+    use crate::{
+        ground::testing,
+        teleporter::{Charge, Teleporter},
+    };
 
     #[test]
     fn the_difficulty_gets_its_name_from_the_run_time() {
@@ -739,8 +742,8 @@ mod tests {
         assert_eq!(play(&mut app, 0.6), []);
     }
 
-    #[test]
-    fn the_run_clock_advances_once_per_frame() {
+    /// Everything enemies do in the game, with Slimes on, from the start of a Run.
+    fn whole_run() -> App {
         let mut app = testing::app(60.0, []);
         bevy::state::app::StatesPlugin.build(&mut app);
         app.insert_state(GameState::Playing)
@@ -752,9 +755,35 @@ mod tests {
         plugin(&mut app);
         app.world_mut().resource_mut::<Waves>().0 = true;
         app.update();
+        app
+    }
+
+    #[test]
+    fn the_run_clock_advances_once_per_frame() {
+        let mut app = whole_run();
         let before = app.world().resource::<Run>().seconds;
         (0..120).for_each(|_| app.update());
         let passed = app.world().resource::<Run>().seconds - before;
         assert!((passed - 2.0).abs() < 0.01, "{passed}");
+    }
+
+    #[test]
+    fn no_waves_come_once_the_teleporter_is_charged() {
+        for charged in [false, true] {
+            let mut app = whole_run();
+            let world = app.world_mut();
+            world.spawn(Player);
+            if charged {
+                world.spawn(Teleporter {
+                    charge: Charge::Full,
+                    ..default()
+                });
+            }
+            (0..300).for_each(|_| app.update());
+            let world = app.world_mut();
+            assert!(world.resource::<Run>().seconds > FIRST_WAVE);
+            let enemies = world.query::<&Enemy>().iter(world).len();
+            assert_eq!(enemies == 0, charged, "{enemies} enemies");
+        }
     }
 }

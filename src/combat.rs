@@ -687,6 +687,28 @@ pub fn plugin(app: &mut App) {
 }
 
 #[cfg(test)]
+pub mod testing {
+    use bevy::{gizmos::AppGizmoBuilder, state::app::StatesPlugin};
+
+    use super::*;
+    use crate::ground;
+
+    /// Everything the game does in a fight, without a window, at 60 frames per second.
+    pub fn app() -> App {
+        let mut app = ground::testing::app(60.0, []);
+        StatesPlugin.build(&mut app);
+        app.insert_state(GameState::Playing)
+            .init_asset::<ToonMaterial>()
+            .init_asset::<GizmoAsset>()
+            .init_gizmo_group::<DefaultGizmoConfigGroup>()
+            .insert_resource(Rng::new(1))
+            .configure_sets(Update, (Step::Attack, Step::Damage, Step::Present).chain());
+        plugin(&mut app);
+        app
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
@@ -940,10 +962,14 @@ mod tests {
         }
 
         fn enemy(&mut self, x: f32, z: f32, health: f32) -> Entity {
+            self.add(Enemy::dummy(), Vec3::new(x, 0.0, z), health)
+        }
+
+        fn add(&mut self, mut enemy: Enemy, feet: Vec3, health: f32) -> Entity {
             let world = self.app.world_mut();
-            let mut enemy = Enemy::dummy();
-            enemy.body = world.spawn_empty().id();
-            let at = Transform::from_xyz(x, 0.0, z);
+            let middle = Transform::from_xyz(0.0, enemy.radius, 0.0);
+            enemy.body = world.spawn(middle).id();
+            let at = Transform::from_translation(feet);
             world.spawn((enemy, Health::full(health), at)).id()
         }
 
@@ -1027,6 +1053,75 @@ mod tests {
         let damage = 3.0 * 20.0 * 20.0;
         assert_eq!(crowd.lost(aimed), 2.0 * SHOT_DAMAGE + damage);
         assert_eq!((crowd.lost(near), crowd.lost(far)), (damage, 0.0));
+    }
+
+    #[test]
+    fn a_bomb_sits_on_a_large_enemy_and_goes_off_from_its_middle() {
+        let mut crowd = Crowd::new(&[(Item::StickyBomb, 20)]);
+        let aimed = crowd.add(Enemy::other(2.0), Vec3::ZERO, 1e4);
+        // Only the middle of one is in range, and only the feet of the other.
+        let middle = crowd.add(Enemy::other(3.5), Vec3::new(2.0, -2.0, 0.0), 1e4);
+        let feet = crowd.add(Enemy::other(0.5), Vec3::new(2.2, 0.0, 0.0), 1e4);
+        fn height<C: Component>(crowd: &mut Crowd) -> f32 {
+            let world = crowd.app.world_mut();
+            let mut places = world.query_filtered::<&Transform, With<C>>();
+            places.single(world).unwrap().translation.y
+        }
+        crowd.hit(aimed);
+        assert_eq!(height::<Bomb>(&mut crowd), 4.0, "on top at once");
+        crowd.wait(0.1);
+        assert_eq!(height::<Bomb>(&mut crowd), 4.0, "and it stays there");
+        let world = crowd.app.world_mut();
+        let body = world.get::<Enemy>(aimed).unwrap().body;
+        *world.get_mut(body).unwrap() =
+            Transform::from_xyz(0.0, 1.0, 0.0).with_scale(Vec3::splat(0.5));
+        crowd.wait(0.1);
+        assert_eq!(height::<Bomb>(&mut crowd), 2.0, "also on a squashed one");
+
+        crowd.wait(BOMB_FUSE);
+        assert_eq!(height::<Blast>(&mut crowd), 2.0);
+        assert!(crowd.lost(middle) > 0.0);
+        assert_eq!(crowd.lost(feet), 0.0);
+    }
+
+    #[test]
+    fn in_the_game_bombs_go_off_and_friends_get_up() {
+        let mut app = super::testing::app();
+        let world = app.world_mut();
+        let mut inventory = Inventory::default();
+        (0..20).for_each(|_| inventory.add(Item::StickyBomb));
+        let by = world.spawn((Player, inventory)).id();
+        let lying = Health {
+            current: 0.0,
+            max: 100.0,
+        };
+        let beside = Transform::from_xyz(1.0, 0.0, 0.0);
+        let friend = world.spawn((Player, Downed, lying, beside)).id();
+        let mut enemy = Enemy::dummy();
+        enemy.body = world.spawn_empty().id();
+        let place = Transform::from_xyz(0.0, 0.0, -10.0);
+        let enemy = world.spawn((enemy, Health::full(1e4), place)).id();
+        let shot = world.spawn_empty().id();
+        world.write_message(Hit {
+            by,
+            enemy,
+            damage: SHOT_DAMAGE,
+            chain: Chain::started_by(shot),
+            is_bomb: false,
+        });
+        app.update();
+        let mut bombs = app.world_mut().query::<&Bomb>();
+        assert_eq!(bombs.iter(app.world()).len(), 1);
+
+        for _ in 0..((REVIVE_TIME + 0.2) * 60.0) as usize {
+            app.update();
+        }
+        let world = app.world();
+        assert_eq!(bombs.iter(world).len(), 0);
+        // 20 copies trigger three times.
+        let left = world.get::<Health>(enemy).unwrap().current;
+        assert_eq!(1e4 - left, SHOT_DAMAGE + 3.0 * 20.0 * 20.0);
+        assert!(world.get::<Downed>(friend).is_none());
     }
 
     #[test]

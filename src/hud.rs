@@ -124,9 +124,10 @@ fn build(mut commands: Commands, theme: Res<Theme>, mut rush: ResMut<Assets<rush
             });
             hud.spawn((Hint, stage(Pin::BottomRight)))
                 .with_children(|corner| hint(corner, &theme));
+            teleporter::build(hud, &theme);
+            // Over the Teleporter's meter, where the marker of a friend far ahead can end up.
             hud.spawn(stage(Pin::Centre))
                 .with_children(|centre| friends::build(centre, &theme));
-            teleporter::build(hud, &theme);
         });
 }
 

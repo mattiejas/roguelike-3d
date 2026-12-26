@@ -128,6 +128,9 @@ const SCENES: &[Scene] = &[
     scene("teleporter-charged", finish_charging, 0.8),
     scene("", |world| interact(world, true), 0.1),
     scene("next-stage", |world| interact(world, false), 0.8),
+    scene("", start_with_a_friend, 0.3),
+    scene("teleporter-friend-downed", down_friend_while_charging, 0.8),
+    scene("", |world| set_idle(world, 0), 0.0),
     scene("", start_run, 0.3),
 ];
 
@@ -472,6 +475,21 @@ fn leave_the_zone(world: &mut World) {
 fn finish_charging(world: &mut World) {
     set_charge(world, Charge::Full);
     visit_teleporter(world, 4.0);
+}
+
+/// Their marker ends up where the Teleporter's meter is: far ahead, for someone looking down.
+fn down_friend_while_charging(world: &mut World) {
+    set_charge(world, Charge::Charging(0.42));
+    visit_teleporter(world, 6.0);
+    with_player(world, |look: &mut Look| {
+        (look.yaw, look.pitch) = (FRAC_PI_2, -0.47);
+    });
+    let mut you = world.query_filtered::<&Transform, With<LocalPlayer>>();
+    let here = you.single(world).map_or(LANE, |place| place.translation);
+    with_friend(world, |place: &mut Transform| {
+        place.translation = here - Vec3::X * 30.0;
+    });
+    with_friend(world, |friend: &mut Health| friend.current = 0.0);
 }
 
 /// Plays the scenes after each other.

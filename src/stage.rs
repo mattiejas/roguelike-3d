@@ -106,18 +106,13 @@ pub fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use bevy::{gizmos::AppGizmoBuilder, state::app::StatesPlugin};
-
     use super::*;
     use crate::{
         combat::{self, KillCount, Revival},
         flow::{part_of_run, part_of_stage},
-        ground::testing,
         items::{Inventory, Item},
         player::Intent,
         playground::START,
-        rng::Rng,
-        toon::ToonMaterial,
     };
 
     #[derive(Resource, Default)]
@@ -254,19 +249,11 @@ mod tests {
 
     #[test]
     fn no_shot_explosion_or_spark_reaches_the_next_stage() {
-        let mut app = testing::app(60.0, []);
-        StatesPlugin.build(&mut app);
-        app.insert_state(GameState::Playing)
-            .init_asset::<ToonMaterial>()
-            .init_asset::<GizmoAsset>()
-            .init_gizmo_group::<DefaultGizmoConfigGroup>()
-            .insert_resource(Rng::new(1))
-            .init_resource::<Run>()
+        let mut app = combat::testing::app();
+        app.init_resource::<Run>()
             .add_message::<LeaveStage>()
             .add_message::<StageStarted>()
-            .configure_sets(Update, (Step::Attack, Step::Damage, Step::Present).chain())
             .add_systems(Update, move_on.before(Step::Attack));
-        combat::plugin(&mut app);
 
         // Shooting fast at one that dies at once, which explodes and sparks to the other.
         let mut inventory = Inventory::default();
