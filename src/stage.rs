@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use crate::{
     GameState, Step,
-    combat::{Arc, Blast, Downed, Health, Shot},
+    combat::{Arc, Blast, Downed, Health, Shot, get_up},
     enemy::{Enemy, Run},
     flow::{PartOfStage, Screen},
     items::Pickup,
@@ -45,11 +45,10 @@ pub fn move_on(
     mut players: Query<
         (
             Entity,
-            &mut Transform,
             &mut Velocity,
             &mut Skating,
             &mut Look,
-            &mut Health,
+            &Health,
             Has<Downed>,
         ),
         With<Player>,
@@ -75,26 +74,20 @@ pub fn move_on(
         commands.entity(entity).try_despawn();
     }
     for (index, player) in players.iter_mut().enumerate() {
-        let (entity, mut place, mut velocity, mut skating, mut look, mut health, downed) = player;
+        let (entity, mut velocity, mut skating, mut look, health, downed) = player;
         if downed {
-            get_up(&mut commands, entity, &mut place, &mut health);
+            get_up(&mut commands.entity(entity), RETURN_HEALTH * health.max);
         }
-        place.translation = start(index);
+        // Getting up happens when the commands are applied, and moves them off their side. So
+        // they are placed by a command too, after it.
+        let place = Transform::from_translation(start(index));
+        commands.entity(entity).insert(place);
         velocity.0 = Vec3::ZERO;
         *skating = Skating::default();
         *look = Look::default();
     }
     run.next_stage();
     started.write(StageStarted);
-}
-
-/// Stand someone up where they lie. Their health has to be above zero in the same frame, or
-/// they are Downed again at once.
-fn get_up(commands: &mut Commands, player: Entity, place: &mut Transform, health: &mut Health) {
-    commands.entity(player).remove::<Downed>();
-    place.translation -= Downed::LIFT;
-    place.rotation = Quat::IDENTITY;
-    health.current = health.max * RETURN_HEALTH;
 }
 
 pub fn plugin(app: &mut App) {
@@ -113,12 +106,18 @@ pub fn plugin(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use bevy::{gizmos::AppGizmoBuilder, state::app::StatesPlugin};
+
     use super::*;
     use crate::{
-        combat::KillCount,
-        flow::part_of_stage,
+        combat::{self, KillCount, Revival},
+        flow::{part_of_run, part_of_stage},
+        ground::testing,
         items::{Inventory, Item},
+        player::Intent,
         playground::START,
+        rng::Rng,
+        toon::ToonMaterial,
     };
 
     #[derive(Resource, Default)]
@@ -221,5 +220,98 @@ mod tests {
         let run = world.resource::<Run>();
         assert_eq!((run.stage, run.seconds), (2, 321.0));
         assert_eq!(world.resource::<Started>().0, 1);
+    }
+
+    #[test]
+    fn returning_at_the_next_stage_ends_the_revive_too() {
+        let mut app = app();
+        let player = app.world_mut().spawn((Player, Downed)).id();
+        assert!(app.world().get::<Revival>(player).is_some());
+        app.world_mut().write_message(LeaveStage);
+        app.update();
+        let player = app.world().entity(player);
+        assert!(!player.contains::<Downed>());
+        assert!(
+            !player.contains::<Revival>(),
+            "or the HUD still says Downed!"
+        );
+        assert_eq!(player.get::<Transform>().unwrap().translation, start(0));
+    }
+
+    #[test]
+    fn a_bomb_goes_with_its_slime_at_the_next_stage() {
+        let mut app = app();
+        let world = app.world_mut();
+        let slime = world.spawn(Enemy::dummy()).id();
+        let bomb = world.spawn((ChildOf(slime), part_of_run())).id();
+        let part = world.spawn(ChildOf(bomb)).id();
+        world.write_message(LeaveStage);
+        app.update();
+        for entity in [slime, bomb, part] {
+            assert!(!app.world().entities().contains(entity));
+        }
+    }
+
+    #[test]
+    fn no_shot_explosion_or_spark_reaches_the_next_stage() {
+        let mut app = testing::app(60.0, []);
+        StatesPlugin.build(&mut app);
+        app.insert_state(GameState::Playing)
+            .init_asset::<ToonMaterial>()
+            .init_asset::<GizmoAsset>()
+            .init_gizmo_group::<DefaultGizmoConfigGroup>()
+            .insert_resource(Rng::new(1))
+            .init_resource::<Run>()
+            .add_message::<LeaveStage>()
+            .add_message::<StageStarted>()
+            .configure_sets(Update, (Step::Attack, Step::Damage, Step::Present).chain())
+            .add_systems(Update, move_on.before(Step::Attack));
+        combat::plugin(&mut app);
+
+        // Shooting fast at one that dies at once, which explodes and sparks to the other.
+        let mut inventory = Inventory::default();
+        for item in [Item::VolatileHeart, Item::ChainSpark, Item::QuickTrigger] {
+            (0..20).for_each(|_| inventory.add(item));
+        }
+        let world = app.world_mut();
+        let look = Look {
+            pitch: 0.0,
+            eye: Vec3::Y * crate::enemy::RADIUS,
+            ..default()
+        };
+        let fire = Intent {
+            fire: true,
+            ..default()
+        };
+        let player = world.spawn((Player, look, fire, inventory)).id();
+        for (x, health) in [(0.0, 1.0), (2.0, 1e6)] {
+            let mut enemy = Enemy::dummy();
+            enemy.body = world.spawn_empty().id();
+            world.spawn((
+                enemy,
+                Health::full(health),
+                Transform::from_xyz(x, 0.0, -12.0),
+            ));
+        }
+
+        let in_the_air = |app: &mut App| {
+            let world = app.world_mut();
+            [
+                world.query::<&Shot>().iter(world).count(),
+                world.query::<&Blast>().iter(world).count(),
+                world.query::<&Arc>().iter(world).count(),
+            ]
+        };
+        let all_at_once = (0..60).any(|_| {
+            app.update();
+            !in_the_air(&mut app).contains(&0)
+        });
+        assert!(all_at_once, "{:?}", in_the_air(&mut app));
+
+        let world = app.world_mut();
+        world.get_mut::<Intent>(player).unwrap().fire = false;
+        world.write_message(LeaveStage);
+        app.update();
+        assert_eq!(in_the_air(&mut app), [0; 3]);
     }
 }

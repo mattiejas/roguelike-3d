@@ -11,7 +11,7 @@ mkdir -p $UI/hud $UI/items
 [ $# -gt 0 ] || set -- $(basename -s .svg *.svg)
 for name; do
 	case $name in
-		quick_trigger | chain_spark | volatile_heart) out=$UI/items/$name.png ;;
+		quick_trigger | chain_spark | sticky_bomb | volatile_heart) out=$UI/items/$name.png ;;
 		*) out=$UI/hud/$name.png ;;
 	esac
 	# The first width and height in the file are the size of the picture

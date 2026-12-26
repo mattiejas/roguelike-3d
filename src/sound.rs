@@ -18,7 +18,7 @@ use crate::{
     GameState, Step,
     combat::{Arc as Lightning, Blast, EnemyKilled, Health, Hit, Shot},
     demo::is_scripted,
-    enemy::{Enemy, RADIUS},
+    enemy::{Enemy, Kind, Slime},
     items::{Inventory, Item},
     player::{Player, Velocity},
     rng::Rng,
@@ -152,15 +152,15 @@ fn hear_players(
     }
 }
 
-/// Listens before the damage is done, because a Slime that dies from it is gone afterwards.
+/// Listens before the damage is done, because an enemy that dies from it is gone afterwards.
 fn hear_hits(
     mut heard: ResMut<Heard>,
     mut hits: MessageReader<Hit>,
-    slimes: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Transform, &Enemy)>,
 ) {
     for hit in hits.read() {
-        if let Ok(slime) = slimes.get(hit.enemy) {
-            heard.note(Sound::Hit, slime.translation + Vec3::Y * RADIUS, 1.0);
+        if let Ok((at, enemy)) = enemies.get(hit.enemy) {
+            heard.note(Sound::Hit, enemy.centre(at), 1.0);
         }
     }
 }
@@ -182,7 +182,10 @@ fn hear_fight(
         heard.note(Sound::Spark, spark.to, 1.0);
     }
     for kill in killed.read() {
-        heard.note(Sound::SlimePop, kill.floor, 1.0);
+        // Another kind gets a sound of its own here, or none.
+        if kill.kind == Kind::Slime {
+            heard.note(Sound::SlimePop, kill.floor, 1.0);
+        }
     }
 }
 
@@ -190,7 +193,7 @@ fn hear_slimes(
     mut heard: ResMut<Heard>,
     // Which Slimes were going up, and which were swelling.
     mut before: Local<HashMap<Entity, (bool, bool)>>,
-    slimes: Query<(Entity, &Transform, &Velocity, &Enemy)>,
+    slimes: Query<(Entity, &Transform, &Velocity, &Enemy), With<Slime>>,
 ) {
     before.retain(|&slime, _| slimes.contains(slime));
     for (slime, place, velocity, enemy) in &slimes {
@@ -465,7 +468,8 @@ mod tests {
     #[test]
     fn a_slime_is_heard_once_per_hop() {
         let mut listener = Listener::new();
-        let slime = (Enemy::dummy(), Transform::default(), Velocity::default());
+        let slime = (Enemy::dummy(), Slime::default());
+        let slime = (slime, Transform::default(), Velocity::default());
         let slime = listener.app.world_mut().spawn(slime).id();
         assert_eq!(listener.hear(), []);
         for _ in 0..2 {
@@ -475,5 +479,27 @@ mod tests {
                 assert_eq!(listener.hear(), sounds);
             }
         }
+    }
+
+    #[test]
+    fn only_slimes_sound_like_slimes() {
+        let mut listener = Listener::new();
+        // Something else that goes up and is about to strike, as a Slime does.
+        let other = Enemy::other(2.0).winding_up(0.3);
+        let other = (other, Transform::default(), Velocity(Vec3::Y * 8.0));
+        let other = listener.app.world_mut().spawn(other).id();
+        assert_eq!(listener.hear(), []);
+        let mut other = listener.app.world_mut().entity_mut(other);
+        other.insert(Slime::default());
+        assert_eq!(listener.hear(), [Sound::SlimeHop, Sound::SlimeSwell]);
+
+        let mut dies = |kind: Kind| {
+            let floor = Vec3::ZERO;
+            let kill = EnemyKilled { kind, floor };
+            listener.app.world_mut().write_message(kill);
+            listener.hear()
+        };
+        assert_eq!(dies(Kind::Other), []);
+        assert_eq!(dies(Kind::Slime), [Sound::SlimePop]);
     }
 }

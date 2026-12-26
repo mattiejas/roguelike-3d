@@ -12,7 +12,7 @@ use bevy::{
 };
 
 use crate::{
-    combat::{Health, Hit, KillCount},
+    combat::{Bomb, Downed, Health, Hit, KillCount, Revival},
     demo::Options,
     enemy::{self, Enemy, EnemyLooks, Run, Waves},
     flow::{Flow, Go, part_of_run},
@@ -99,6 +99,23 @@ const SCENES: &[Scene] = &[
     scene("death-empty-handed", |world| set_health(world, 0.0), 1.0),
     scene("", start_run, 0.3),
     scene("death-late", die_late, 1.0),
+    // With a friend, until the last one.
+    scene("", start_with_a_friend, 0.3),
+    scene("friend-downed", down_friend, 0.8),
+    scene("friend-to-the-side", |world| turn(world, 1.9), 0.5),
+    scene("friend-behind", |world| turn(world, 2.9), 0.5),
+    scene("reviving", go_to_friend, 0.5).when(halfway),
+    scene("", |_| {}, 0.0).when(everyone_stands),
+    scene("friend-up", |_| {}, 0.4),
+    scene("downed", go_down_alone, 0.8),
+    scene("downed-reviving", go_to_friend, 0.5).when(halfway),
+    scene("", |_| {}, 0.0).when(everyone_stands),
+    scene("back-up", |_| {}, 0.4),
+    scene("", |world| set_idle(world, 0), 0.0),
+    scene("", start_run, 0.3),
+    scene("items-on-the-ground", look_at_items, 0.8),
+    scene("items-sticky-bomb", take_sticky_bomb, 0.8),
+    scene("items-bombs", stick_bombs, 0.8).when(shoot_until_bombed),
     scene("", start_run, 0.3),
     scene(
         "teleporter-found",
@@ -299,6 +316,115 @@ fn die_late(world: &mut World) {
     play_late(world);
     give(world, Item::VolatileHeart, 1);
     set_health(world, 0.0);
+}
+
+fn set_idle(world: &mut World, players: usize) {
+    world.resource_mut::<Options>().idle = players;
+}
+
+fn start_with_a_friend(world: &mut World) {
+    set_idle(world, 1);
+    start_run(world);
+}
+
+/// Change something about the player who isn't on this computer.
+fn with_friend<C: Component<Mutability = bevy::ecs::component::Mutable>>(
+    world: &mut World,
+    change: impl FnOnce(&mut C),
+) {
+    let mut friend = world.query_filtered::<&mut C, (With<Player>, Without<LocalPlayer>)>();
+    if let Ok(mut component) = friend.single_mut(world) {
+        change(&mut component);
+    }
+}
+
+/// Far away, but in view.
+fn down_friend(world: &mut World) {
+    place(world, LANE);
+    with_friend(world, |place: &mut Transform| {
+        place.translation = LANE + Vec3::new(-3.0, 0.0, -28.0);
+    });
+    with_friend(world, |friend: &mut Health| friend.current = 0.0);
+}
+
+fn turn(world: &mut World, yaw: f32) {
+    with_player(world, |look: &mut Look| look.yaw = yaw);
+}
+
+/// Both at the start of the lane, whoever of them is Downed.
+fn go_to_friend(world: &mut World) {
+    turn(world, 0.0);
+    with_player(world, |place: &mut Transform| {
+        place.translation.x = LANE.x;
+        place.translation.z = LANE.z;
+    });
+    with_friend(world, |place: &mut Transform| {
+        place.translation.x = LANE.x + 2.0;
+        place.translation.z = LANE.z - 2.0;
+    });
+}
+
+fn go_down_alone(world: &mut World) {
+    with_friend(world, |place: &mut Transform| {
+        place.translation.z = LANE.z - 28.0;
+    });
+    set_health(world, 0.0);
+}
+
+fn halfway(world: &mut World) -> bool {
+    let mut revivals = world.query::<&Revival>();
+    revivals.iter(world).any(|revival| revival.progress() > 0.5)
+}
+
+fn everyone_stands(world: &mut World) -> bool {
+    let mut downed = world.query::<&Downed>();
+    downed.iter(world).next().is_none()
+}
+
+/// The ones every Run starts with, a Rare Item among them.
+fn look_at_items(world: &mut World) {
+    world.resource_mut::<Waves>().0 = false;
+    set(world, Setting::HudSize, 100.0);
+    set_run(world, 20.0, 0);
+    let mut pickups = world.query_filtered::<&Transform, With<Pickup>>();
+    let places: Vec<_> = pickups.iter(world).map(|at| at.translation).collect();
+    let middle = places.iter().sum::<Vec3>() / places.len().max(1) as f32;
+    place(world, middle + Vec3::new(0.0, -0.9, 4.0));
+    with_player(world, |look: &mut Look| {
+        (look.yaw, look.pitch) = (0.0, -0.05);
+    });
+}
+
+/// Bring the pickup to the player, so that they touch it.
+fn take_sticky_bomb(world: &mut World) {
+    place(world, LANE);
+    let mut pickups = world.query::<(&Pickup, &mut Transform)>();
+    for (pickup, mut transform) in pickups.iter_mut(world) {
+        if pickup.0 == Item::StickyBomb {
+            transform.translation = LANE + Vec3::Y;
+        }
+    }
+}
+
+/// Enough copies that every shot and every spark sticks one.
+fn stick_bombs(world: &mut World) {
+    give(world, Item::StickyBomb, 6);
+    give(world, Item::ChainSpark, 4);
+    let spawned = world.run_system_once(
+        |mut commands: Commands, looks: Res<EnemyLooks>, mut rng: ResMut<Rng>| {
+            for (x, z) in [(0.0, -7.0), (-2.4, -8.0), (2.4, -8.0), (1.0, -10.0)] {
+                let spot = LANE + Vec3::new(x, 0.0, z);
+                enemy::spawn(&mut commands, &looks, spot, 1e6, &mut rng);
+            }
+        },
+    );
+    spawned.expect("Slimes have their looks from the start");
+}
+
+fn shoot_until_bombed(world: &mut World) -> bool {
+    with_player(world, |intent: &mut Intent| intent.fire = true);
+    let mut bombs = world.query::<&Bomb>();
+    bombs.iter(world).len() >= 3
 }
 
 /// Stand this far from the Teleporter, looking at it.
