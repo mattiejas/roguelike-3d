@@ -15,6 +15,8 @@ mod settings;
 mod skate;
 mod skater;
 mod sound;
+mod stage;
+mod teleporter;
 mod theme;
 mod toon;
 mod ui_tour;
@@ -75,6 +77,8 @@ fn main() {
         combat::plugin,
         items::plugin,
         sound::plugin,
+        stage::plugin,
+        teleporter::plugin,
     ))
     .add_plugins((demo::plugin, ui_tour::plugin));
     // After a hitch, slow down rather than letting things jump through walls.

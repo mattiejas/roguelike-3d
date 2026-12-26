@@ -13,6 +13,7 @@ Right now it is a skating playground:
 | WASD | Skate |
 | Space | Jump. Hold it next to a wall to ride, let go to leap off |
 | Mouse, left click | Aim, shoot |
+| E | Switch on the Teleporter when near it, and leave with it once it is charged |
 | T | Start or stop the Slimes |
 | Esc | Pause. Switching to another window does too |
 
@@ -48,11 +49,13 @@ and `%APPDATA%` on Windows.
 | `src/player.rs` | The players: input, movement, camera |
 | `src/skater.rs` | What the Skater looks like |
 | `src/enemy.rs` | Slimes, spawning, difficulty over time |
+| `src/stage.rs` | Moving everyone to the next Stage, and what is cleared then |
+| `src/teleporter.rs` | The Teleporter: where it stands, its Zone and its charge |
 | `src/combat.rs` | Shots, damage, on-hit and on-kill effects |
 | `src/items.rs` | Items and how they stack |
 | `src/toon.wesl`, `src/toon.rs` | Cel shading and ink outlines |
 | `src/flow.rs` | Which screen is up, starting and pausing a Run |
-| `src/hud.rs`, `src/hud/` | What you see while playing: health, speed, Items, Run time, warnings |
+| `src/hud.rs`, `src/hud/` | What you see while playing: health, speed, Items, Run time, warnings, the Teleporter |
 | `src/hud/rush.wesl` | The paper frame and speed lines when going fast |
 | `src/menu.rs`, `src/menu/` | Title, pause, settings and death. How pages come and go, and how you choose |
 | `src/sound.rs`, `src/sound/` | What is heard, from where, and how many at once |
@@ -77,7 +80,7 @@ and `%APPDATA%` on Windows.
 | `--ui <folder>` | Goes through every screen and HUD situation |
 
 Tour, demo and `--ui` save screenshots to the folder, ignore your settings, and exit by
-themselves within half a minute. They play sound at the default volume, and log how loud it got:
+themselves within a minute. They play sound at the default volume, and log how loud it got:
 above 1, it was limited to fit.
 
 GitHub builds and tests `main` on macOS and Windows after each merge. Pull requests don't start a

@@ -75,6 +75,8 @@ pub struct Intent {
     pub movement: Vec2,
     pub jump: bool,
     pub fire: bool,
+    /// Use what is near, such as the Teleporter. Only true in the frame of the press.
+    pub interact: bool,
 }
 
 /// Where a player looks, which is also where they aim.
@@ -160,7 +162,7 @@ fn spawn_players(
 }
 
 /// Where each player starts, next to each other.
-fn start(index: usize) -> Vec3 {
+pub fn start(index: usize) -> Vec3 {
     START + Vec3::X * ELBOW_ROOM * index as f32
 }
 
@@ -189,6 +191,7 @@ fn read_input(
     );
     intent.jump = keys.pressed(KeyCode::Space) && !held.jump;
     intent.fire = buttons.pressed(MouseButton::Left) && !held.fire;
+    intent.interact = keys.just_pressed(KeyCode::KeyE);
 }
 
 /// A player's collision shape, built once.
@@ -419,7 +422,7 @@ mod tests {
             *self.app.world_mut().get_mut(self.player).unwrap() = Intent {
                 movement,
                 jump,
-                fire: false,
+                ..default()
             };
             for _ in 0..(seconds * self.fps).round() as usize {
                 self.app.update();
@@ -667,6 +670,26 @@ mod tests {
             let intent = app.world().get::<Intent>(player).unwrap();
             assert_eq!((intent.jump, intent.fire), (!held, !held));
         }
+    }
+
+    #[test]
+    fn the_key_to_use_things_counts_once_per_press() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<Settings>()
+            .init_resource::<HeldFromMenu>()
+            .add_systems(Update, read_input);
+        let player = app.world_mut().spawn(LocalPlayer).id();
+        let mut interacts = |change: fn(&mut ButtonInput<KeyCode>)| {
+            change(&mut app.world_mut().resource_mut());
+            app.update();
+            app.world().get::<Intent>(player).unwrap().interact
+        };
+        assert!(!interacts(|_| {}));
+        assert!(interacts(|keys| keys.press(KeyCode::KeyE)));
+        assert!(!interacts(|keys| keys.clear()), "still held");
     }
 
     #[test]

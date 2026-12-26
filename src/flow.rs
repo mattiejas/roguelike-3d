@@ -62,6 +62,16 @@ pub fn part_of_run() -> impl Bundle {
     DespawnWhen::<GameState>::new(|change| change.entered != Some(GameState::Dead))
 }
 
+/// Marks what `stage.rs` clears when the group moves to the next Stage.
+#[derive(Component)]
+pub struct PartOfStage;
+
+/// For everything that belongs to one Stage. It is gone when the next Stage or the next Run
+/// starts.
+pub fn part_of_stage() -> impl Bundle {
+    (part_of_run(), PartOfStage)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Go {
     /// Start a new Run, whatever was going on.

@@ -8,7 +8,7 @@ use crate::{
     panel::{Border, Panel, Shape},
     parts,
     player::LocalPlayer,
-    theme::{PAPER, Theme, YELLOW, area, black, bold},
+    theme::{INK, PAPER, Theme, YELLOW, area, black, bold},
 };
 
 const CARD: f32 = 56.0;
@@ -184,14 +184,20 @@ pub fn announce(
                 let corners = [(0.0, 0.0); 4];
                 let border = Border::pen(3.0, 4.0, 6.0, 3.0).with_shadow(5.0);
                 message.spawn((MessagePanel, Panel::quad(corners, YELLOW, border)));
-                message.spawn((
-                    MessageBurst,
+                // A Rare Item keeps the foil it has on its card, and says what it is.
+                let behind = if item.is_rare() {
+                    let corners = [(43.0, -15.0), (138.0, -17.0), (136.0, 5.0), (41.0, 6.0)];
+                    message.spawn(Panel::quad(corners, INK, Border::NONE));
+                    let style = black(15.0).centred().color(YELLOW);
+                    message.spawn(theme.words(style, (89.5, 0.0), "RARE ITEM"));
+                    Panel::foil((-6.0, 29.0), 41.0)
+                } else {
                     Panel {
                         border: Border::pen(3.0, 3.0, 3.0, 3.0),
                         ..Panel::burst((-6.0, 29.0), 41.0, 13, PAPER)
-                    },
-                    UiTransform::IDENTITY,
-                ));
+                    }
+                };
+                message.spawn((MessageBurst, behind, UiTransform::IDENTITY));
                 message.spawn(theme.image(item.icon(), (-34.0, 1.0), (56.0, 56.0)));
                 message.spawn(theme.words(black(24.0), (46.0, 28.0), item.name()));
                 message.spawn(theme.words(bold(17.0), (45.0, 47.0), item.description()));
