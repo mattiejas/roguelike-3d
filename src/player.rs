@@ -673,6 +673,26 @@ mod tests {
     }
 
     #[test]
+    fn the_key_to_use_things_counts_once_per_press() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<Settings>()
+            .init_resource::<HeldFromMenu>()
+            .add_systems(Update, read_input);
+        let player = app.world_mut().spawn(LocalPlayer).id();
+        let mut interacts = |change: fn(&mut ButtonInput<KeyCode>)| {
+            change(&mut app.world_mut().resource_mut());
+            app.update();
+            app.world().get::<Intent>(player).unwrap().interact
+        };
+        assert!(!interacts(|_| {}));
+        assert!(interacts(|keys| keys.press(KeyCode::KeyE)));
+        assert!(!interacts(|keys| keys.clear()), "still held");
+    }
+
+    #[test]
     fn everyone_skates_their_own_way() {
         let mut ride = Ride::start(60.0, open_floor(), Vec3::Y * 0.02, Vec3::ZERO);
         let place = Transform::from_xyz(3.0, 0.02, 0.0);

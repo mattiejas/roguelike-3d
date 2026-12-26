@@ -84,7 +84,7 @@ pub fn move_on(
         *skating = Skating::default();
         *look = Look::default();
     }
-    run.stage += 1;
+    run.next_stage();
     started.write(StageStarted);
 }
 

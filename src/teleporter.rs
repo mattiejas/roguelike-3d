@@ -571,17 +571,28 @@ mod tests {
                 let mut spots = Vec::new();
                 for _ in 0..60 {
                     let spot = find_spot(&ground, &mut rng, last);
-                    let floor = ground.floor_below(spot.with_y(30.0));
-                    spots.push((spot, floor));
+                    spots.push(spot);
                     last = Some(spot);
                 }
-                let scripted = ground.floor_below(SCRIPTED_SPOT.with_y(30.0));
-                spots.push((SCRIPTED_SPOT, scripted));
+                spots.push(SCRIPTED_SPOT);
+                // How far the floor around each is from level, at worst.
+                let unevenness = |spot: Vec3| {
+                    let around = (0..96).map(|index| {
+                        let turn = Quat::from_rotation_y(TAU * index as f32 / 32.0);
+                        let out = (ROOM - 0.1) * (index % 3 + 1) as f32 / 3.0;
+                        let at = spot + turn * Vec3::X * out;
+                        (ground.floor_below(at.with_y(30.0)) - spot.y).abs()
+                    });
+                    around.fold(0.0, f32::max)
+                };
                 spots
+                    .into_iter()
+                    .map(|spot| (spot, unevenness(spot)))
+                    .collect::<Vec<_>>()
             })
             .unwrap();
-        for (spot, floor) in &spots {
-            assert!((spot.y - floor).abs() < 0.01, "in the air at {spot}");
+        for (spot, unevenness) in &spots {
+            assert!(*unevenness < 0.1, "{unevenness} off level at {spot}");
             assert!(spot.y < CLIMB, "out of reach at {spot}");
             assert!(spot.distance(START) > AWAY_FROM_START);
             assert!(spot.xz().abs().max_element() < HALF_SIZE - ROOM);

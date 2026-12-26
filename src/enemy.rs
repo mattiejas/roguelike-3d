@@ -26,6 +26,8 @@ const WIND_UP: f32 = 0.45;
 const ATTACK_RANGE: f32 = 1.9;
 const ATTACK_DAMAGE: f32 = 9.0;
 const MAX_ALIVE: usize = 250;
+/// Seconds of Run time before the first wave of a Stage.
+const FIRST_WAVE: f32 = 3.0;
 
 #[derive(Component)]
 pub struct Enemy {
@@ -105,6 +107,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// On to the next Stage, with a moment before the first wave there.
+    pub fn next_stage(&mut self) {
+        self.stage += 1;
+        self.next_wave = self.seconds + FIRST_WAVE;
+    }
+
     pub fn difficulty(&self) -> Difficulty {
         let reached = |difficulty: &Difficulty| self.seconds >= 60.0 * difficulty.starts_at();
         let hardest = Difficulty::ALL.into_iter().rfind(reached);
@@ -162,7 +170,7 @@ impl Difficulty {
 fn start_run(mut run: ResMut<Run>) {
     *run = Run {
         stage: 1,
-        next_wave: 3.0,
+        next_wave: FIRST_WAVE,
         ..default()
     };
 }
@@ -446,6 +454,19 @@ mod tests {
         app.update();
         let run = app.world().resource::<Run>();
         assert_eq!((run.seconds, run.stage), (0.0, 1));
+    }
+
+    #[test]
+    fn a_stage_starts_with_a_moment_before_the_first_wave() {
+        // They waited long at the charged Teleporter, so a wave is overdue.
+        let mut run = Run {
+            seconds: 500.0,
+            stage: 2,
+            next_wave: 410.0,
+        };
+        run.next_stage();
+        assert_eq!((run.seconds, run.stage), (500.0, 3));
+        assert_eq!(run.next_wave, 500.0 + FIRST_WAVE);
     }
 
     /// A Slime at the origin on a floor, with a player at each of these places.

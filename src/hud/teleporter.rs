@@ -85,18 +85,20 @@ pub fn build(hud: &mut ChildSpawnerCommands, theme: &Theme) {
 fn line(
     teleporter: &Teleporter,
     near: bool,
+    downed: bool,
     may_leave: bool,
     stage: u32,
 ) -> Option<(String, bool)> {
+    let (inside, living) = (teleporter.inside, teleporter.living);
+    let crowd = Some((format!("{inside} of {living} in the Zone"), false));
     match teleporter.charge {
         Charge::Off => near.then(|| ("Switch on the Teleporter".into(), true)),
+        // Lying there, all you can do is wait for the others.
+        _ if downed => crowd,
         _ if may_leave && near => Some((format!("Go to Stage {}", stage + 1), true)),
         _ if may_leave => Some(("Leave when you like".into(), false)),
         _ if teleporter.inside == 0 => Some(("Get inside the Zone".into(), false)),
-        _ => {
-            let (inside, living) = (teleporter.inside, teleporter.living);
-            Some((format!("{inside} of {living} in the Zone"), false))
-        }
+        _ => crowd,
     }
 }
 
@@ -150,7 +152,7 @@ pub fn update(
 
     let line = teleporter.and_then(|(place, teleporter)| {
         let near = !downed && in_reach(you.translation, place.translation);
-        line(teleporter, near, may_group_leave(all), run.stage)
+        line(teleporter, near, downed, may_group_leave(all), run.stage)
     });
     let key = line.as_ref().is_some_and(|(_, key)| *key);
     {
@@ -182,7 +184,7 @@ mod tests {
                 inside,
                 living: 4,
             };
-            line(&teleporter, near, charge == Charge::Full, 1)
+            line(&teleporter, near, false, charge == Charge::Full, 1)
         };
         let key = |text: &str| Some((text.to_string(), true));
         let only = |text: &str| Some((text.to_string(), false));
@@ -193,5 +195,20 @@ mod tests {
         assert_eq!(says(charging, 0, false), only("Get inside the Zone"));
         assert_eq!(says(Charge::Full, 0, false), only("Leave when you like"));
         assert_eq!(says(Charge::Full, 1, true), key("Go to Stage 2"));
+
+        // Downed, there is nothing you can do yourself.
+        for (charge, inside, words) in [
+            (Charge::Off, 0, None),
+            (charging, 0, only("0 of 3 in the Zone")),
+            (Charge::Full, 2, only("2 of 3 in the Zone")),
+        ] {
+            let teleporter = Teleporter {
+                charge,
+                inside,
+                living: 3,
+            };
+            let may_leave = charge == Charge::Full;
+            assert_eq!(line(&teleporter, false, true, may_leave, 1), words);
+        }
     }
 }
