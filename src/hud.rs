@@ -5,6 +5,7 @@
 //! rate, and nothing needs a new layout: things move with a [`UiTransform`].
 
 mod aim;
+mod friends;
 mod health;
 mod items;
 mod rush;
@@ -23,6 +24,7 @@ use crate::{
     flow::{Screen, part_of_run},
     panel::{Border, Panel},
     parts::keycap,
+    player::follow_player,
     theme::{INK, PAPER, Pin, Theme, black, stage},
 };
 
@@ -121,6 +123,8 @@ fn build(mut commands: Commands, theme: Res<Theme>, mut rush: ResMut<Assets<rush
             });
             hud.spawn((Hint, stage(Pin::BottomRight)))
                 .with_children(|corner| hint(corner, &theme));
+            hud.spawn(stage(Pin::Centre))
+                .with_children(|centre| friends::build(centre, &theme));
         });
 }
 
@@ -179,6 +183,9 @@ pub fn plugin(app: &mut App) {
                         show_hint,
                         speed::update,
                         stats::update,
+                        // A marker has to match this frame's picture, not the last one.
+                        (friends::mark, friends::move_markers.after(follow_player)).chain(),
+                        friends::show_revive,
                     ),
                     fade,
                 )

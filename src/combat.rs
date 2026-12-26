@@ -2,11 +2,18 @@
 
 use std::collections::VecDeque;
 
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    ecs::{
+        lifecycle::HookContext, schedule::ScheduleConfigs, system::ScheduleSystem,
+        world::DeferredWorld,
+    },
+    light::NotShadowCaster,
+    prelude::*,
+};
 
 use crate::{
     GameState, Step,
-    enemy::{self, Enemy},
+    enemy::{Enemy, Kind},
     flow::part_of_run,
     ground::Ground,
     items::Inventory,
@@ -24,6 +31,16 @@ const SPARK_DAMAGE: f32 = 0.6;
 const PLAYER_REGEN: f32 = 1.5;
 /// Brief safety after being hit, so a crowd can't kill you in one frame.
 const PLAYER_SAFE_TIME: f32 = 0.25;
+/// How close a friend has to stay to revive someone.
+const REVIVE_RANGE: f32 = 4.0;
+/// For how many seconds. More friends don't make it faster.
+const REVIVE_TIME: f32 = 3.0;
+/// How fast that time runs back while nobody is close, compared to how fast it fills.
+const REVIVE_DRAIN: f32 = 1.0;
+/// The share of their health a revived player gets up with.
+const REVIVE_HEALTH: f32 = 0.4;
+/// Safety after getting up, to skate away from whatever got you Downed.
+const GET_UP_SAFE_TIME: f32 = 1.5;
 
 #[derive(Component)]
 pub struct Health {
@@ -50,11 +67,42 @@ pub struct KillCount(pub u32);
 
 /// Out of health: lying down, unable to act, and of no more interest to enemies.
 #[derive(Component)]
+#[require(Revival)]
+#[component(on_remove = Downed::forget_revival)]
 pub struct Downed;
 
 impl Downed {
+    /// How far they tip over, in radians.
+    const TILT: f32 = 1.45;
     /// Lying on their side, players are held up by their width.
     pub const LIFT: Vec3 = Vec3::new(0.0, crate::skate::RADIUS, 0.0);
+
+    /// Nobody can be on the way to getting up without being Downed, however that ended.
+    fn forget_revival(mut world: DeferredWorld, context: HookContext) {
+        if let Ok(mut player) = world.commands().get_entity(context.entity) {
+            player.try_remove::<Revival>();
+        }
+    }
+}
+
+/// How far a Downed player is on the way to getting up again. Comes and goes with [`Downed`].
+#[derive(Component, Default)]
+pub struct Revival {
+    seconds: f32,
+    /// Whether a friend is close right now.
+    pub helped: bool,
+}
+
+impl Revival {
+    /// From 0 to 1.
+    pub fn progress(&self) -> f32 {
+        self.seconds / REVIVE_TIME
+    }
+}
+
+/// Whether a friend at one place can revive a player at the other.
+pub fn in_revive_range(friend: Vec3, downed: Vec3) -> bool {
+    friend.distance(downed) <= REVIVE_RANGE
 }
 
 #[derive(Component)]
@@ -86,6 +134,7 @@ pub struct PlayerHit {
 
 #[derive(Message)]
 pub struct EnemyKilled {
+    pub kind: Kind,
     /// Where on the floor the enemy died.
     pub floor: Vec3,
 }
@@ -138,10 +187,6 @@ fn ray_sphere(origin: Vec3, direction: Vec3, centre: Vec3, radius: f32) -> Optio
     hit.then_some((along - half_chord).max(0.0))
 }
 
-fn enemy_centre(transform: &Transform) -> Vec3 {
-    transform.translation + Vec3::Y * enemy::RADIUS
-}
-
 fn shoot(
     mut commands: Commands,
     time: Res<Time>,
@@ -158,7 +203,7 @@ fn shoot(
         ),
         (With<Player>, Without<Downed>),
     >,
-    enemies: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Transform, &Enemy)>,
 ) {
     for (by, player, look, intent, inventory, mut cooldown) in &mut players {
         cooldown.0 = (cooldown.0 - time.delta_secs()).max(0.0);
@@ -173,7 +218,7 @@ fn shoot(
         let start = look.eye + forward * past_player;
         let distance = enemies
             .iter()
-            .filter_map(|enemy| ray_sphere(start, forward, enemy_centre(enemy), enemy::RADIUS))
+            .filter_map(|(at, enemy)| ray_sphere(start, forward, enemy.centre(at), enemy.radius))
             .fold(ground.ray(start, forward, 120.0), f32::min);
         let target = start + forward * distance.max(1.5);
 
@@ -199,7 +244,7 @@ fn fly(
     ground: Ground,
     mut hits: MessageWriter<Hit>,
     mut shots: Query<(Entity, &mut Transform, &mut Shot)>,
-    enemies: Query<(Entity, &Transform), (With<Enemy>, Without<Shot>)>,
+    enemies: Query<(Entity, &Transform, &Enemy), Without<Shot>>,
 ) {
     let dt = time.delta_secs();
     for (entity, mut transform, mut shot) in &mut shots {
@@ -210,9 +255,9 @@ fn fly(
         let wall = ground.ray(origin, direction, travel);
         let struck = enemies
             .iter()
-            .filter_map(|(enemy, at)| {
-                let reach = enemy::RADIUS + SHOT_RADIUS;
-                ray_sphere(origin, direction, enemy_centre(at), reach).map(|t| (enemy, t))
+            .filter_map(|(target, at, enemy)| {
+                let reach = enemy.radius + SHOT_RADIUS;
+                ray_sphere(origin, direction, enemy.centre(at), reach).map(|t| (target, t))
             })
             .filter(|(_, distance)| *distance <= wall)
             .min_by(|a, b| a.1.total_cmp(&b.1));
@@ -261,7 +306,8 @@ fn damage_enemies(
         let inventory = by.as_ref().map(|(inventory, _)| *inventory);
         let died = health.current <= 0.0;
         let floor = transform.translation;
-        let centre = enemy_centre(transform);
+        let centre = enemy.centre(transform);
+        let kind = enemy.kind;
         if !died {
             commands
                 .entity(enemy.body)
@@ -272,7 +318,7 @@ fn damage_enemies(
             let mut found: Vec<_> = enemies
                 .iter()
                 .filter(|(other, _, health, _)| *other != hit.enemy && health.current > 0.0)
-                .map(|(other, at, ..)| (other, enemy_centre(at)))
+                .map(|(other, at, _, enemy)| (other, enemy.centre(at)))
                 .filter(|(_, at)| at.distance(centre) <= range)
                 .collect();
             found.sort_by(|a, b| a.1.distance(centre).total_cmp(&b.1.distance(centre)));
@@ -326,9 +372,53 @@ fn damage_enemies(
                 kills.0 += 1;
             }
             killed.write(EnemyKilled {
+                kind,
                 floor: Vec3::new(floor.x, ground.floor_below(floor), floor.z),
             });
             commands.entity(hit.enemy).despawn();
+        }
+    }
+}
+
+/// Put a Downed player back on their skates, where they are, with this much health and a
+/// moment of safety. Does nothing for someone who is already standing.
+///
+/// This happens when the commands are applied. To move them somewhere else too, do that later.
+pub fn get_up(player: &mut EntityCommands, health: f32) {
+    player.queue(move |mut player: EntityWorldMut| {
+        if player.take::<Downed>().is_none() {
+            return;
+        }
+        if let Some(mut current) = player.get_mut::<Health>() {
+            current.current = health.min(current.max);
+        }
+        if let Some(mut safe_for) = player.get_mut::<SafeTime>() {
+            safe_for.0 = GET_UP_SAFE_TIME;
+        }
+        if let Some(mut transform) = player.get_mut::<Transform>() {
+            transform.translation -= Downed::LIFT;
+            transform.rotate_local_z(-Downed::TILT);
+        }
+    });
+}
+
+/// A friend who stays close gets a Downed player up. They are free to do anything else meanwhile.
+fn revive(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut downed: Query<(Entity, &Transform, &Health, &mut Revival), With<Downed>>,
+    standing: Query<&Transform, (With<Player>, Without<Downed>)>,
+) {
+    for (player, place, health, mut revival) in &mut downed {
+        let close = |friend: &Transform| in_revive_range(friend.translation, place.translation);
+        revival.helped = standing.iter().any(close);
+        let change = match revival.helped {
+            true => time.delta_secs(),
+            false => -REVIVE_DRAIN * time.delta_secs(),
+        };
+        revival.seconds = (revival.seconds + change).clamp(0.0, REVIVE_TIME);
+        if revival.seconds >= REVIVE_TIME {
+            get_up(&mut commands.entity(player), REVIVE_HEALTH * health.max);
         }
     }
 }
@@ -361,7 +451,7 @@ fn damage_players(
         if health.current <= 0.0 {
             fallen += 1;
             health.current = 0.0;
-            transform.rotate_local_z(1.45);
+            transform.rotate_local_z(Downed::TILT);
             transform.translation += Downed::LIFT;
             commands.entity(player).insert(Downed);
         } else {
@@ -372,6 +462,11 @@ fn damage_players(
     if fallen > 0 && standing == 0 {
         next.set(GameState::Dead);
     }
+}
+
+/// Reviving comes first: a friend who goes down just as it completes was in time.
+fn revive_then_damage() -> ScheduleConfigs<ScheduleSystem> {
+    (revive, damage_players).chain()
 }
 
 fn show_effects(
@@ -426,7 +521,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (fly, shoot).chain().in_set(Step::Attack),
-                (damage_enemies, damage_players).in_set(Step::Damage),
+                (damage_enemies, revive_then_damage()).in_set(Step::Damage),
                 show_effects.in_set(Step::Present),
             ),
         );
@@ -440,9 +535,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        enemy::{self, Slime},
         ground::testing,
         items::Item,
-        player::{LocalPlayer, follow_player},
+        player::{LocalPlayer, Velocity, follow_player},
     };
 
     fn no_effects() -> Effects {
@@ -510,6 +606,75 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A place to shoot in, with nothing in it yet.
+    fn shooting_range() -> App {
+        let mut app = testing::app(60.0, []);
+        let world = app.world_mut();
+        world.init_resource::<Messages<Hit>>();
+        world.insert_resource(no_effects());
+        app
+    }
+
+    /// Whether a shot hits an enemy of this size when it passes this far beside its middle.
+    fn hits_in_passing(radius: f32, beside: f32) -> bool {
+        let mut app = shooting_range();
+        let world = app.world_mut();
+        world.spawn((Enemy::other(radius), Transform::default()));
+        world.spawn((
+            Shot {
+                by: Entity::PLACEHOLDER,
+                velocity: Vec3::NEG_Z * SHOT_SPEED,
+                life: 2.0,
+            },
+            Transform::from_xyz(beside, radius, 10.0),
+        ));
+        for _ in 0..30 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(16));
+            world.run_system_once(fly).unwrap();
+        }
+        !world.resource::<Messages<Hit>>().is_empty()
+    }
+
+    #[test]
+    fn shots_hit_an_enemy_at_its_own_size() {
+        assert!(hits_in_passing(enemy::RADIUS, 0.8), "a Slime, as ever");
+        assert!(!hits_in_passing(enemy::RADIUS, 0.9));
+        assert!(hits_in_passing(2.0, 2.1), "this would miss a Slime");
+        assert!(!hits_in_passing(2.0, 2.2));
+        assert!(hits_in_passing(0.2, 0.3));
+        assert!(!hits_in_passing(0.2, 0.4), "this would hit a Slime");
+    }
+
+    #[test]
+    fn shots_are_aimed_at_what_the_crosshair_covers_of_a_large_enemy() {
+        let mut app = shooting_range();
+        let world = app.world_mut();
+        // Looking level, past a Slime's width but not past this one's.
+        let middle = Vec3::new(2.5, 2.0, -12.0);
+        let feet = Transform::from_translation(middle - Vec3::Y * 3.0);
+        world.spawn((Enemy::other(3.0), feet));
+        let look = Look {
+            yaw: 0.0,
+            pitch: 0.0,
+            eye: Vec3::Y * 2.0,
+        };
+        let fire = Intent {
+            fire: true,
+            ..default()
+        };
+        world.spawn((Player, look, fire, Inventory::default()));
+        world.run_system_once(shoot).unwrap();
+
+        let (shot, from) = world.query::<(&Shot, &Transform)>().single(world).unwrap();
+        let surface = ray_sphere(Vec3::Y * 2.0, Vec3::NEG_Z, middle, 3.0).unwrap();
+        let covered = Vec3::new(0.0, 2.0, -surface);
+        let towards = (covered - from.translation).normalize();
+        assert!(surface > 9.0 && surface < 12.0, "{surface}");
+        assert!(shot.velocity.normalize().dot(towards) > 0.99999);
     }
 
     #[test]
@@ -581,6 +746,30 @@ mod tests {
     }
 
     #[test]
+    fn a_kill_says_which_kind_of_enemy_died() {
+        let mut app = shooting_range();
+        app.add_message::<EnemyKilled>()
+            .insert_resource(Rng::new(1))
+            .add_systems(Update, damage_enemies);
+        let world = app.world_mut();
+        for (enemy, x) in [(Enemy::other(2.0), 0.0), (Enemy::dummy(), 9.0)] {
+            let weak = (Health::full(1.0), Transform::from_xyz(x, 0.0, 0.0));
+            let enemy = world.spawn((enemy, weak)).id();
+            world.write_message(Hit {
+                by: Entity::PLACEHOLDER,
+                enemy,
+                damage: SHOT_DAMAGE,
+                direct: true,
+            });
+        }
+        app.update();
+
+        let mut killed = app.world_mut().resource_mut::<Messages<EnemyKilled>>();
+        let kinds: Vec<Kind> = killed.drain().map(|kill| kill.kind).collect();
+        assert_eq!(kinds, [Kind::Other, Kind::Slime]);
+    }
+
+    #[test]
     fn the_run_is_lost_when_nobody_is_left_standing() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, StatesPlugin))
@@ -611,5 +800,246 @@ mod tests {
         assert!(app.world().get::<Downed>(players[0]).is_some());
         let (_, state) = hurt(&mut app, players[1], 200.0);
         assert_eq!(state, GameState::Dead);
+    }
+
+    /// Two players 2 m apart, in a Run that can be lost.
+    struct Pair {
+        app: App,
+        players: [Entity; 2],
+        fps: f32,
+    }
+
+    impl Pair {
+        fn new(fps: f32) -> Self {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, StatesPlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f32(
+                    1.0 / fps,
+                )))
+                .insert_state(GameState::Playing)
+                .add_message::<PlayerHit>()
+                .add_systems(Update, revive_then_damage());
+            let players = [0.0, 2.0].map(|x| {
+                let place = Transform::from_xyz(x, 0.0, 0.0);
+                app.world_mut().spawn((Player, place)).id()
+            });
+            app.update();
+            Self { app, players, fps }
+        }
+
+        fn hit(&mut self, index: usize, damage: f32) {
+            let player = self.players[index];
+            let hit = PlayerHit { player, damage };
+            self.app.world_mut().write_message(hit);
+            self.app.update();
+        }
+
+        fn wait(&mut self, seconds: f32) {
+            let frames = (seconds * self.fps).round() as usize;
+            (0..frames).for_each(|_| self.app.update());
+        }
+
+        fn get<C: Component>(&self, index: usize) -> Option<&C> {
+            self.app.world().get(self.players[index])
+        }
+
+        fn place(&mut self, index: usize, x: f32) {
+            let mut player = self.app.world_mut().entity_mut(self.players[index]);
+            player.get_mut::<Transform>().unwrap().translation.x = x;
+        }
+
+        fn is_down(&self, index: usize) -> bool {
+            self.get::<Downed>(index).is_some()
+        }
+
+        fn progress(&self, index: usize) -> f32 {
+            self.get::<Revival>(index).unwrap().progress()
+        }
+
+        fn health(&self, index: usize) -> f32 {
+            self.get::<Health>(index).unwrap().current
+        }
+
+        /// Going to another state takes one more frame.
+        fn is_lost(&mut self) -> bool {
+            self.app.update();
+            **self.app.world().resource::<State<GameState>>() == GameState::Dead
+        }
+    }
+
+    #[test]
+    fn a_friend_who_stays_close_revives_you_at_any_frame_rate() {
+        for fps in [30.0, 60.0, 240.0] {
+            let mut pair = Pair::new(fps);
+            let before = *pair.get::<Transform>(0).unwrap();
+            pair.hit(0, 200.0);
+            assert!(pair.is_down(0));
+            assert_ne!(pair.get::<Transform>(0), Some(&before), "lies down");
+
+            pair.wait(REVIVE_TIME - 0.1);
+            assert!(pair.is_down(0), "too early at {fps} fps");
+            assert!(pair.get::<Revival>(0).unwrap().helped);
+            assert!(pair.progress(0) > 0.9 && pair.progress(0) < 1.0);
+            pair.wait(0.2);
+            assert!(!pair.is_down(0), "too late at {fps} fps");
+
+            assert!(pair.get::<Revival>(0).is_none());
+            assert!((pair.health(0) - 40.0).abs() < 1.0, "{}", pair.health(0));
+            let after = *pair.get::<Transform>(0).unwrap();
+            assert!(after.translation.distance(before.translation) < 1e-5);
+            assert!(after.rotation.angle_between(before.rotation) < 1e-3);
+        }
+    }
+
+    #[test]
+    fn getting_up_comes_with_a_moment_of_safety() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        pair.wait(REVIVE_TIME + 0.1);
+        pair.hit(0, 200.0);
+        assert!(!pair.is_down(0), "still safe");
+        pair.wait(GET_UP_SAFE_TIME);
+        pair.hit(0, 200.0);
+        assert!(pair.is_down(0), "can go down again");
+        assert!(pair.progress(0) < 0.1, "and has to wait all over again");
+    }
+
+    #[test]
+    fn the_time_runs_back_when_the_friend_leaves() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        pair.wait(2.0);
+        let most = pair.progress(0);
+        pair.place(1, REVIVE_RANGE + 0.5);
+        pair.wait(1.0);
+        assert!(!pair.get::<Revival>(0).unwrap().helped);
+        let left = pair.progress(0);
+        assert!((most - left - REVIVE_DRAIN / REVIVE_TIME).abs() < 0.02);
+        pair.wait(5.0);
+        assert!(pair.is_down(0));
+        assert_eq!(pair.progress(0), 0.0);
+    }
+
+    #[test]
+    fn a_downed_friend_revives_nobody_and_several_are_no_faster() {
+        let mut pair = Pair::new(60.0);
+        // Someone too far away to help keeps the Run going.
+        let far = Transform::from_xyz(50.0, 0.0, 0.0);
+        let third = pair.app.world_mut().spawn((Player, far)).id();
+        pair.hit(0, 200.0);
+        pair.hit(1, 200.0);
+        pair.wait(2.0 * REVIVE_TIME);
+        assert!(pair.is_down(0) && pair.is_down(1));
+        assert_eq!(pair.progress(0), 0.0);
+
+        // Now two stand close to the first.
+        get_up(
+            &mut pair.app.world_mut().commands().entity(pair.players[1]),
+            50.0,
+        );
+        let mut third = pair.app.world_mut().entity_mut(third);
+        third.get_mut::<Transform>().unwrap().translation.x = 1.0;
+        pair.wait(REVIVE_TIME - 0.1);
+        assert!(!pair.is_down(1) && pair.is_down(0));
+        pair.wait(0.2);
+        assert!(!pair.is_down(0));
+    }
+
+    #[test]
+    fn the_run_is_lost_when_the_friend_goes_down_during_a_revive() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        pair.wait(REVIVE_TIME - 0.5);
+        pair.hit(1, 200.0);
+        assert!(pair.is_down(0) && pair.is_down(1));
+        assert!(pair.is_lost());
+    }
+
+    #[test]
+    fn a_revive_that_completes_as_the_friend_goes_down_saves_the_run() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        let mut player = pair.app.world_mut().entity_mut(pair.players[0]);
+        player.get_mut::<Revival>().unwrap().seconds = REVIVE_TIME - 0.001;
+        pair.hit(1, 200.0);
+        assert!(!pair.is_down(0) && pair.is_down(1));
+        assert!(!pair.is_lost());
+    }
+
+    #[test]
+    fn the_time_so_far_goes_away_with_being_downed() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        pair.wait(2.0);
+        let mut player = pair.app.world_mut().entity_mut(pair.players[0]);
+        player.remove::<Downed>();
+        pair.app.world_mut().flush();
+        assert!(pair.get::<Revival>(0).is_none());
+        pair.app.update();
+        assert!(pair.is_down(0), "still out of health");
+        assert!(pair.progress(0) < 0.1, "{}", pair.progress(0));
+    }
+
+    #[test]
+    fn getting_up_twice_changes_nothing() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        let player = pair.players[0];
+        for health in [500.0, 10.0] {
+            get_up(&mut pair.app.world_mut().commands().entity(player), health);
+            pair.app.update();
+        }
+        assert_eq!(pair.health(0), 100.0, "never more than fits");
+        assert!(pair.get::<Transform>(0).unwrap().translation.length() < 1e-5);
+    }
+    #[test]
+    fn slimes_go_after_a_revived_player_again() {
+        let floor = avian3d::prelude::Collider::cuboid(200.0, 2.0, 200.0);
+        let mut app = testing::app(60.0, [(floor, Transform::from_xyz(0.0, -1.0, 0.0))]);
+        StatesPlugin.build(&mut app);
+        app.insert_state(GameState::Playing)
+            .init_asset::<ToonMaterial>()
+            .init_resource::<crate::demo::Options>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .insert_resource(Rng::new(1))
+            .add_message::<PlayerHit>();
+        enemy::plugin(&mut app);
+        app.add_systems(Update, revive_then_damage().after(Step::Move));
+        app.update();
+
+        let world = app.world_mut();
+        let [you, friend] = [1.0, -2.5].map(|x| {
+            let place = Transform::from_xyz(x, 0.0, 0.0);
+            world.spawn((Player, place)).id()
+        });
+        world.spawn((
+            Enemy::dummy(),
+            Slime::default(),
+            Velocity::default(),
+            Transform::default(),
+        ));
+        world.write_message(PlayerHit {
+            player: you,
+            damage: 200.0,
+        });
+        let health = |app: &App, player| app.world().get::<Health>(player).unwrap().current;
+        for _ in 0..150 {
+            app.update();
+            assert_eq!(health(&app, you), 0.0);
+        }
+        assert!(health(&app, friend) < 100.0, "the only one left to hit");
+
+        // Once you're up, the friend skates off and leaves you with the Slime.
+        for _ in 0..60 {
+            app.update();
+        }
+        assert!(app.world().get::<Downed>(you).is_none());
+        let mut place = app.world_mut().get_mut::<Transform>(friend).unwrap();
+        place.translation.x = -90.0;
+        let before = health(&app, you);
+        for _ in 0..240 {
+            app.update();
+        }
+        assert!(health(&app, you) < before);
     }
 }
