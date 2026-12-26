@@ -45,8 +45,8 @@ impl Item {
     pub fn description(self) -> &'static str {
         match self {
             Item::QuickTrigger => "+20% fire rate",
-            Item::ChainSpark => "25% chance on hit to arc lightning",
-            Item::StickyBomb => "15% chance on hit to stick a bomb",
+            Item::ChainSpark => "+25% chance on hit to arc lightning",
+            Item::StickyBomb => "+15% chance on hit to stick a bomb",
             Item::VolatileHeart => "Enemies explode when killed",
         }
     }
@@ -239,7 +239,12 @@ pub fn spawn_pickup(commands: &mut Commands, looks: &PickupLooks, item: Item, fl
 fn spawn_starting_items(mut commands: Commands, looks: Res<PickupLooks>) {
     for (index, item) in Item::ALL.into_iter().enumerate() {
         let x = (index as f32 - (Item::ALL.len() - 1) as f32 / 2.0) * 3.0;
-        spawn_pickup(&mut commands, &looks, item, START + Vec3::new(x, 0.0, -6.0));
+        spawn_pickup(
+            &mut commands,
+            &looks,
+            item,
+            Vec3::new(START.x + x, 0.0, START.z - 6.0),
+        );
     }
 }
 
@@ -371,7 +376,7 @@ mod tests {
         for item in [Item::ChainSpark, Item::StickyBomb] {
             let chance = holding(item, 1).chance(item);
             let words = item.description();
-            let expected = format!("{}% chance", (chance * 100.0).round());
+            let expected = format!("+{}% chance", (chance * 100.0).round());
             assert!(words.starts_with(&expected), "{words}");
         }
     }

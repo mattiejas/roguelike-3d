@@ -322,6 +322,7 @@ fn damage_enemies(
     bombs: Query<(Entity, &Bomb, &ChildOf)>,
     // Which enemies each Item already hurt, for each chain that isn't over.
     mut hurt: Local<HashSet<(Entity, Item, Entity)>>,
+    #[cfg(test)] mut handled: Option<ResMut<tests::HitsHandled>>,
 ) {
     // Effects add more hits to the queue, so apart from bombs a whole chain reaction resolves in
     // one frame. It always ends, and stays small in a crowd: an Item doesn't set off itself, and
@@ -350,6 +351,10 @@ fn damage_enemies(
     }
 
     while let Some(hit) = queue.pop_front() {
+        #[cfg(test)]
+        if let Some(handled) = &mut handled {
+            handled.0 += 1;
+        }
         let Ok((_, transform, mut health, enemy)) = enemies.get_mut(hit.enemy) else {
             continue;
         };
@@ -734,6 +739,10 @@ mod tests {
         assert_eq!(health(other.2), 100.0, "they have no such Item");
     }
 
+    /// How many hits the last update went through, to see how much work a crowd is.
+    #[derive(Resource, Default)]
+    pub struct HitsHandled(pub usize);
+
     /// A player holding these Items, and enemies that stay where they are put.
     struct Crowd {
         app: App,
@@ -747,6 +756,8 @@ mod tests {
                 .add_message::<EnemyKilled>()
                 .insert_resource(no_effects())
                 .insert_resource(Rng::new(1))
+                .init_resource::<HitsHandled>()
+                .add_systems(PreUpdate, |mut hits: ResMut<HitsHandled>| hits.0 = 0)
                 .add_systems(Update, (burn_fuses, damage_enemies).chain());
             let player = app.world_mut().spawn(Player).id();
             let mut crowd = Self { app, player };
@@ -907,6 +918,20 @@ mod tests {
     }
 
     #[test]
+    fn explosions_of_one_chain_do_not_add_up() {
+        let mut crowd = Crowd::new(&[(Item::ChainSpark, 4), (Item::VolatileHeart, 1)]);
+        let strong = crowd.enemy(0.0, 0.0, 1000.0);
+        let weak = [-1.0, 1.0].map(|x| crowd.enemy(x, 0.0, 1.0));
+        // The shot sparks to both weak ones, and both explode beside the strong one.
+        crowd.hit(strong);
+        for enemy in weak {
+            assert!(crowd.app.world().get_entity(enemy).is_err());
+        }
+        assert_eq!(crowd.count::<Blast>(), 2);
+        assert_eq!(crowd.lost(strong), SHOT_DAMAGE + 14.0);
+    }
+
+    #[test]
     fn every_chain_ends_however_large_the_stacks_and_the_crowd() {
         const ENEMIES: usize = 250;
         let copies = 1000;
@@ -927,6 +952,8 @@ mod tests {
         let spark = bomb.max(heart) * SPARK_DAMAGE;
         let most = (SHOT_DAMAGE + spark + bomb + heart) * 1.001;
         crowd.hit(enemies[0]);
+        let hits = crowd.app.world().resource::<HitsHandled>().0;
+        assert!(hits <= 1 + 3 * ENEMIES, "{hits} hits in one update");
         assert!(crowd.count::<Bomb>() > ENEMIES / 2, "it did spread");
         assert!(crowd.count::<Arc>() <= MOST_ARCS_PER_FRAME);
         crowd.wait(2.0 * BOMB_FUSE);
@@ -941,11 +968,19 @@ mod tests {
             assert!(lost >= bomb && lost <= most, "{lost} of at most {most}");
         }
 
-        // Many chains through each other.
-        for shot in 0..60 {
+        // Many chains through each other, for longer than a fuse. In one update a shot lands, and
+        // the bombs of one earlier shot go off. Each of those chains hits everyone once with each
+        // Item at most.
+        let most_hits = 2 * (1 + 3 * ENEMIES);
+        let mut busiest = 0;
+        for shot in 0..120 {
             crowd.hit(left[shot * 7 % left.len()]);
             assert!(crowd.count::<Bomb>() <= left.len(), "one on each at most");
+            let hits = crowd.app.world().resource::<HitsHandled>().0;
+            assert!(hits <= most_hits, "{hits} hits in one update");
+            busiest = busiest.max(hits);
         }
+        assert!(busiest >= 2 * left.len(), "it was busy: {busiest}");
         crowd.wait(2.0 * BOMB_FUSE);
         assert_eq!(crowd.count::<Bomb>(), 0);
     }
