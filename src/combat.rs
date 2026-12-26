@@ -2,7 +2,14 @@
 
 use std::collections::VecDeque;
 
-use bevy::{light::NotShadowCaster, prelude::*};
+use bevy::{
+    ecs::{
+        lifecycle::HookContext, schedule::ScheduleConfigs, system::ScheduleSystem,
+        world::DeferredWorld,
+    },
+    light::NotShadowCaster,
+    prelude::*,
+};
 
 use crate::{
     GameState, Step,
@@ -61,6 +68,7 @@ pub struct KillCount(pub u32);
 /// Out of health: lying down, unable to act, and of no more interest to enemies.
 #[derive(Component)]
 #[require(Revival)]
+#[component(on_remove = Downed::forget_revival)]
 pub struct Downed;
 
 impl Downed {
@@ -68,9 +76,16 @@ impl Downed {
     const TILT: f32 = 1.45;
     /// Lying on their side, players are held up by their width.
     pub const LIFT: Vec3 = Vec3::new(0.0, crate::skate::RADIUS, 0.0);
+
+    /// Nobody can be on the way to getting up without being Downed, however that ended.
+    fn forget_revival(mut world: DeferredWorld, context: HookContext) {
+        if let Ok(mut player) = world.commands().get_entity(context.entity) {
+            player.try_remove::<Revival>();
+        }
+    }
 }
 
-/// How far a Downed player is on the way to getting up again.
+/// How far a Downed player is on the way to getting up again. Comes and goes with [`Downed`].
 #[derive(Component, Default)]
 pub struct Revival {
     seconds: f32,
@@ -375,7 +390,6 @@ pub fn get_up(player: &mut EntityCommands, health: f32) {
         if player.take::<Downed>().is_none() {
             return;
         }
-        player.remove::<Revival>();
         if let Some(mut current) = player.get_mut::<Health>() {
             current.current = health.min(current.max);
         }
@@ -451,6 +465,11 @@ fn damage_players(
     }
 }
 
+/// Reviving comes first: a friend who goes down just as it completes was in time.
+fn revive_then_damage() -> ScheduleConfigs<ScheduleSystem> {
+    (revive, damage_players).chain()
+}
+
 fn show_effects(
     mut commands: Commands,
     time: Res<Time>,
@@ -503,8 +522,7 @@ pub fn plugin(app: &mut App) {
             Update,
             (
                 (fly, shoot).chain().in_set(Step::Attack),
-                // Reviving comes first: a friend who goes down just as it completes was in time.
-                (damage_enemies, (revive, damage_players).chain()).in_set(Step::Damage),
+                (damage_enemies, revive_then_damage()).in_set(Step::Damage),
                 show_effects.in_set(Step::Present),
             ),
         );
@@ -707,7 +725,7 @@ mod tests {
                 )))
                 .insert_state(GameState::Playing)
                 .add_message::<PlayerHit>()
-                .add_systems(Update, (revive, damage_players).chain());
+                .add_systems(Update, revive_then_damage());
             let players = [0.0, 2.0].map(|x| {
                 let place = Transform::from_xyz(x, 0.0, 0.0);
                 app.world_mut().spawn((Player, place)).id()
@@ -856,6 +874,20 @@ mod tests {
     }
 
     #[test]
+    fn the_time_so_far_goes_away_with_being_downed() {
+        let mut pair = Pair::new(60.0);
+        pair.hit(0, 200.0);
+        pair.wait(2.0);
+        let mut player = pair.app.world_mut().entity_mut(pair.players[0]);
+        player.remove::<Downed>();
+        pair.app.world_mut().flush();
+        assert!(pair.get::<Revival>(0).is_none());
+        pair.app.update();
+        assert!(pair.is_down(0), "still out of health");
+        assert!(pair.progress(0) < 0.1, "{}", pair.progress(0));
+    }
+
+    #[test]
     fn getting_up_twice_changes_nothing() {
         let mut pair = Pair::new(60.0);
         pair.hit(0, 200.0);
@@ -879,7 +911,7 @@ mod tests {
             .insert_resource(Rng::new(1))
             .add_message::<PlayerHit>();
         enemy::plugin(&mut app);
-        app.add_systems(Update, (revive, damage_players).chain().after(Step::Move));
+        app.add_systems(Update, revive_then_damage().after(Step::Move));
         app.update();
 
         let world = app.world_mut();

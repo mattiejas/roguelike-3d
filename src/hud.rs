@@ -24,6 +24,7 @@ use crate::{
     flow::{Screen, part_of_run},
     panel::{Border, Panel},
     parts::keycap,
+    player::follow_player,
     theme::{INK, PAPER, Pin, Theme, black, stage},
 };
 
@@ -182,7 +183,8 @@ pub fn plugin(app: &mut App) {
                         show_hint,
                         speed::update,
                         stats::update,
-                        (friends::mark, friends::move_markers).chain(),
+                        // A marker has to match this frame's picture, not the last one.
+                        (friends::mark, friends::move_markers.after(follow_player)).chain(),
                         friends::show_revive,
                     ),
                     fade,
